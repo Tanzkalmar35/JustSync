@@ -1,5 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
+use iroh::EndpointAddr;
 use quinn::{ClientConfig, TransportConfig, VarInt, crypto::rustls::QuicClientConfig};
 use ring::signature::Ed25519KeyPair;
 use tokio::sync::mpsc;
@@ -39,9 +40,15 @@ pub enum SessionRole {
 
 #[async_trait::async_trait]
 pub trait NetworkAdapter: Send {
-    async fn start(
+    async fn start_host(
         agent_id: String,
-        is_host: bool,
+        core_tx: mpsc::Sender<NetworkToCoreMessage>,
+        net_rx: mpsc::Receiver<CoreToNetworkMessage>,
+    ) -> anyhow::Result<impl NetworkAdapter>;
+
+    async fn start_peer(
+        agent_id: String,
+        host_endpoint: EndpointAddr,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
     ) -> anyhow::Result<impl NetworkAdapter>;

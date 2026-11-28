@@ -19,7 +19,7 @@ fn err_accept(msg: &str) -> AcceptError {
 }
 
 #[derive(Debug)]
-pub(super) struct IrohPeerManager {
+pub(super) struct IrohConnectionAcceptor {
     endpoint: Endpoint,
 
     agent_id: String,
@@ -30,7 +30,7 @@ pub(super) struct IrohPeerManager {
     net_rx: Arc<Mutex<mpsc::Receiver<CoreToNetworkMessage>>>,
 }
 
-impl iroh::protocol::ProtocolHandler for IrohPeerManager {
+impl iroh::protocol::ProtocolHandler for IrohConnectionAcceptor {
     /// Accepts a new connection.
     ///
     /// # Returns
@@ -60,7 +60,7 @@ impl iroh::protocol::ProtocolHandler for IrohPeerManager {
     }
 }
 
-impl IrohPeerManager {
+impl IrohConnectionAcceptor {
     pub(super) fn new(
         endpoint: Endpoint,
         agent_id: String,
