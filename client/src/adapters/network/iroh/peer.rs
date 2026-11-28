@@ -1,5 +1,8 @@
 use anyhow::{Context, bail};
-use iroh::{EndpointAddr, endpoint::{RecvStream, SendStream}};
+use iroh::{
+    EndpointAddr,
+    endpoint::{RecvStream, SendStream},
+};
 
 use crate::adapters::network::protocol::{AsyncReceiver, AsyncSender};
 
@@ -47,9 +50,7 @@ impl AsyncReceiver for IrohPeer {
     /// * `Err(e)` if the msg has no length prefix, or if reading the new message or deserializing it
     /// fails.
     /// * `Ok(None)` if reading the new message's length prefix fails.
-    async fn recv<T: serde::de::DeserializeOwned>(
-        &mut self,
-    ) -> anyhow::Result<Option<T>> {
+    async fn recv<T: serde::de::DeserializeOwned>(&mut self) -> anyhow::Result<Option<T>> {
         // 4 byte length prefix
         let mut header = [0u8; 4];
 

@@ -1,7 +1,7 @@
 use tracing::debug;
 
 use crate::{
-    adapters::network::protocol::WireMessage,
+    adapters::network::protocol::WireEvent,
     internal::{core::NetworkToCoreMessage, lsp::Position, network::CoreToNetworkMessage},
 };
 
@@ -17,13 +17,13 @@ use crate::{
 ///
 /// The `Event` translation result.
 #[must_use]
-pub fn into_internal(cmd: WireMessage, agent_id: &str, is_host: bool) -> NetworkToCoreMessage {
+pub fn into_internal(cmd: WireEvent, agent_id: &str, is_host: bool) -> NetworkToCoreMessage {
     match cmd {
-        WireMessage::Patch { uri, data } => {
+        WireEvent::Patch { uri, data } => {
             debug!("[Net] Received patch for {}", uri);
             NetworkToCoreMessage::RemotePatch { uri, patch: data }
         }
-        WireMessage::Cursor { uri, position } => {
+        WireEvent::Cursor { uri, position } => {
             let (line, char) = position;
             NetworkToCoreMessage::RemoteCursorChange {
                 agent_id: agent_id.to_string(),
@@ -34,7 +34,7 @@ pub fn into_internal(cmd: WireMessage, agent_id: &str, is_host: bool) -> Network
                 },
             }
         }
-        WireMessage::RequestFullSync => {
+        WireEvent::RequestFullSync => {
             if is_host {
                 debug!("[Net] Received full sync request");
                 NetworkToCoreMessage::PeerRequestedSync
@@ -42,7 +42,7 @@ pub fn into_internal(cmd: WireMessage, agent_id: &str, is_host: bool) -> Network
                 NetworkToCoreMessage::Ignoring
             }
         }
-        WireMessage::FullSyncResponse { files } => {
+        WireEvent::FullSyncResponse { files } => {
             debug!("[Net] Received full sync containing {} files", files.len());
             NetworkToCoreMessage::RemoteFullSync { files }
         }
@@ -59,16 +59,16 @@ pub fn into_internal(cmd: WireMessage, agent_id: &str, is_host: bool) -> Network
 ///
 /// The [`WireMessage`] translation result.
 #[must_use]
-pub fn into_external(cmd: CoreToNetworkMessage) -> WireMessage {
+pub fn into_external(cmd: CoreToNetworkMessage) -> WireEvent {
     match cmd {
         CoreToNetworkMessage::BroadcastCursor { uri, position } => {
-            WireMessage::Cursor { uri, position }
+            WireEvent::Cursor { uri, position }
         }
         CoreToNetworkMessage::BroadcastPatch { uri, patch } => {
-            WireMessage::Patch { uri, data: patch }
+            WireEvent::Patch { uri, data: patch }
         }
         CoreToNetworkMessage::SendFullSyncResponse { files } => {
-            WireMessage::FullSyncResponse { files }
+            WireEvent::FullSyncResponse { files }
         }
     }
 }

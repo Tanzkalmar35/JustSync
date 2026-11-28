@@ -27,6 +27,15 @@ pub(crate) enum SetupMessage {
     FullSync { files: Vec<(String, Vec<u8>)> },
 }
 
+// Messages for controlling the session - always sent out by the host.
+pub(crate) enum ControlMessage {
+    // Freeze the session, e.g. the network traffic
+    Freeze { reason: String },
+
+    // Unfreeze the session
+    UnFreeze {},
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub(crate) enum WireEvent {
     Patch {

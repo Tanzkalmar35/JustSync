@@ -45,7 +45,13 @@ impl NetworkAdapter for IrohNetworkAdapter {
         let shared_core_tx = Arc::new(Mutex::new(core_tx));
         let shared_net_rx = Arc::new(Mutex::new(net_rx));
 
-        let protocol_handler = IrohPeerManager::new(endpoint.clone(), agent_id, is_host, shared_core_tx, shared_net_rx);
+        let protocol_handler = IrohPeerManager::new(
+            endpoint.clone(),
+            agent_id,
+            is_host,
+            shared_core_tx.clone(),
+            shared_net_rx.clone(),
+        );
         let router = Router::builder(endpoint.clone())
             .accept(ALPN, protocol_handler)
             .spawn();
@@ -68,5 +74,3 @@ impl NetworkAdapter for IrohNetworkAdapter {
             .map_err(|e| anyhow!(e.to_string()))
     }
 }
-
-impl IrohNetworkAdapter {}

@@ -99,6 +99,8 @@ Definition of done (checkable by another dev):
 
 ## Notes
 
+- 2026-11-28T16:02:41.668Z · Apart from the freezing, the accept loop should be implemented... Theoretically
+- 2026-11-28T14:18:11.26Z · I'll implement the freezing mechanism after I  get connection working
 - 2026-11-26T20:34:32.508Z · Freezing the session during a new peer joining is probably a good idea....
 - 2026-11-26T20:34:10.578Z · On peer init, the protocol now is the following:
 

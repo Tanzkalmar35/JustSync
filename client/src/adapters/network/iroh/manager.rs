@@ -78,6 +78,11 @@ impl IrohPeerManager {
         }
     }
 
+    /// Constructs a new peer object from an iroh connection.
+    ///
+    /// # Returns
+    ///
+    /// The new peer if successful, error if not.
     async fn build_peer(&self, conn: iroh::endpoint::Connection) -> anyhow::Result<IrohPeer> {
         let endpoint_id = conn.remote_id();
         println!("Incoming connection from {endpoint_id}");
@@ -100,7 +105,32 @@ impl IrohPeerManager {
         }
     }
 
-    async fn init_peer(&self, mut peer: IrohPeer, agent_id: String) -> anyhow::Result<()> {
+    /// Starts the initialization protocol for a new peer, by deciding which protocol to follow,
+    /// depending on whether the local peer is the hosting peer.
+    ///
+    /// # Arguments
+    ///
+    /// * `peer` - The new peer that attempts connection
+    /// * `agent_id` - The own agent_id used for identifying self on the remote.
+    async fn init_peer(&self, peer: IrohPeer, agent_id: String) -> anyhow::Result<()> {
+        return if self.is_host {
+            self.init_peer_as_host(peer, agent_id).await
+        } else {
+            self.init_peer_default(peer, agent_id).await
+        };
+    }
+
+    /// Runs the initialization protocol for a new peer from the perspective of the session host.
+    ///
+    /// This involves sending the full current application state over the wire, as well as session
+    /// information regarding all other peers and own identification to enable the new peer to set
+    /// up the full-mesh connections
+    ///
+    /// # Arguments
+    ///
+    /// * `peer` - The new peer that attempts connection
+    /// * `agent_id` - The own agent_id used for identifying self on the remote.
+    async fn init_peer_as_host(&self, mut peer: IrohPeer, agent_id: String) -> anyhow::Result<()> {
         // Provide all necessary session information to new peer
         peer.send(&SetupMessage::SessionInformation {
             host_agent_id: self.agent_id.clone(),
@@ -113,20 +143,32 @@ impl IrohPeerManager {
         .await
         .map_err(|e| err_accept(&e.to_string()))?;
 
-        if self.is_host {
-            // Send full application state
-            self.core_tx
-                .send(NetworkToCoreMessage::PeerRequestedSync {})
-                .await?;
+        // Send full application state
+        self.core_tx
+            .lock()
+            .await
+            .send(NetworkToCoreMessage::PeerRequestedSync {})
+            .await?;
 
-            if let Some(CoreToNetworkMessage::SendFullSyncResponse { files }) =
-                self.net_rx.recv().await
-            {
-                peer.send(&SetupMessage::FullSync { files }).await?;
-            }
+        if let Some(CoreToNetworkMessage::SendFullSyncResponse { files }) =
+            self.net_rx.lock().await.recv().await
+        {
+            peer.send(&SetupMessage::FullSync { files }).await?;
         }
 
         self.peers.insert(agent_id, peer);
         Ok(())
+    }
+
+    /// Runs the initialization protocol for a new peer from the perspective of the session host.
+    ///
+    /// For a normal peer, this is just a basic identity message sent back to the new peer.
+    ///
+    /// # Arguments
+    ///
+    /// * `peer` - The new peer that attempts connection
+    /// * `agent_id` - The own agent_id used for identifying self on the remote.
+    async fn init_peer_default(&self, mut peer: IrohPeer, agent_id: String) -> anyhow::Result<()> {
+        peer.send(&SetupMessage::Id { agent_id }).await
     }
 }
