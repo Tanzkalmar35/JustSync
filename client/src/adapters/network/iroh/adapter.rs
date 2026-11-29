@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::{anyhow, bail};
 use iroh::{
@@ -15,7 +15,7 @@ use crate::{
     },
     internal::{
         core::NetworkToCoreMessage,
-        network::{CoreToNetworkMessage, NetworkAdapter},
+        network::{CoreToNetworkMessage, NetworkAdapter, SharedPeerStore},
     },
 };
 
@@ -27,6 +27,7 @@ pub(crate) struct IrohNetworkAdapter {
 
     core_tx: Arc<Mutex<mpsc::Sender<NetworkToCoreMessage>>>,
     net_rx: Arc<Mutex<mpsc::Receiver<CoreToNetworkMessage>>>,
+    peer_store: SharedPeerStore,
 
     is_host: bool,
 }
@@ -35,24 +36,26 @@ pub(crate) struct IrohNetworkAdapter {
 impl NetworkAdapter for IrohNetworkAdapter {
     async fn start_host(
         agent_id: String,
+        peer_store: SharedPeerStore,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
     ) -> anyhow::Result<Self> {
-        Self::setup(agent_id, true, core_tx, net_rx).await
+        Self::setup(agent_id, true, peer_store, core_tx, net_rx).await
     }
 
     async fn start_peer(
         agent_id: String,
         host_endpoint: EndpointAddr,
+        peer_store: SharedPeerStore,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
     ) -> anyhow::Result<impl NetworkAdapter> {
-        let adapter = Self::setup(agent_id, false, core_tx, net_rx).await?;
+        let adapter = Self::setup(agent_id.clone(), false, peer_store, core_tx, net_rx).await?;
 
         // Initiate connection to host & complete setup procedure
         let conn = adapter
             .endpoint
-            .connect(host_endpoint, ALPN.as_bytes())
+            .connect(host_endpoint.clone(), ALPN.as_bytes())
             .await?;
         let (send, recv) = conn.open_bi().await?;
         adapter.init(host_endpoint, send, recv, agent_id).await?;
@@ -72,6 +75,7 @@ impl IrohNetworkAdapter {
     async fn setup(
         agent_id: String,
         is_host: bool,
+        peer_store: SharedPeerStore,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
     ) -> anyhow::Result<IrohNetworkAdapter> {
@@ -103,6 +107,7 @@ impl IrohNetworkAdapter {
             core_tx: shared_core_tx,
             net_rx: shared_net_rx,
             is_host,
+            peer_store,
         })
     }
 
@@ -111,8 +116,8 @@ impl IrohNetworkAdapter {
         addr: EndpointAddr,
         send: SendStream,
         recv: RecvStream,
-        agent_id: String,
-    ) -> anyhow::Result<(String, IrohPeer)> {
+        own_agent_id: String,
+    ) -> anyhow::Result<()> {
         let mut peer = IrohPeer {
             addr,
             sender: send,
@@ -120,32 +125,81 @@ impl IrohNetworkAdapter {
         };
 
         // Send own id
-        peer.send(&SetupMessage::Id { agent_id: agent_id.clone() }).await?;
+        peer.send(&SetupMessage::Id {
+            agent_id: own_agent_id.clone(),
+        })
+        .await?;
 
         match peer.recv::<SetupMessage>().await? {
             // Remote is peer
-            Some(SetupMessage::Id { agent_id }) => return Ok((agent_id, peer)),
+            Some(SetupMessage::Id { agent_id }) => {
+                self.peer_store.insert(agent_id, Box::new(peer));
+                Ok(())
+            }
 
             // Remote is host
             Some(SetupMessage::SessionInformation {
                 host_agent_id,
                 peers,
             }) => {
-                self.recv_session_info(host_agent_id, peers, &peer).await?;
-                return Ok((agent_id, peer));
+                self.recv_session_info(&mut peer).await?;
+
+                // Insert host as first peer
+                self.peer_store.insert(host_agent_id, Box::new(peer));
+
+                // Insert all other peers
+                self.build_full_mesh(own_agent_id, peers).await?;
+                return Ok(());
             }
 
             // Invalid protocol
-            Some(_) | None => bail!(""),
+            Some(_) | None => bail!("Invalid initiation protocol!"),
         }
     }
 
-    async fn recv_session_info(
+    async fn recv_session_info(&self, new_peer: &mut IrohPeer) -> anyhow::Result<()> {
+        // Receive full application state
+        if let Some(SetupMessage::FullSync { files }) = new_peer.recv().await? {
+            self.core_tx
+                .lock()
+                .await
+                .send(NetworkToCoreMessage::RemoteFullSync { files })
+                .await?;
+            Ok(())
+        } else {
+            bail!("Host did not follow protocol - expected to receive full application state")
+        }
+    }
+
+    async fn build_full_mesh(
         &self,
-        host_agent_id: String,
-        peers: HashMap<String, EndpointAddr>,
-        new_peer: &IrohPeer,
+        agent_id: String,
+        peers: Vec<EndpointAddr>,
     ) -> anyhow::Result<()> {
+        for addr in peers {
+            // Setup conn
+            let conn = self.endpoint.connect(addr.clone(), ALPN.as_bytes()).await?;
+            let (send, recv) = conn.open_bi().await?;
+
+            let mut peer = IrohPeer {
+                addr,
+                sender: send,
+                receiver: recv,
+            };
+
+            // Identification process
+            peer.send(&SetupMessage::Id {
+                agent_id: agent_id.clone(),
+            })
+            .await?;
+
+            if let Some(SetupMessage::Id { agent_id }) = peer.recv::<SetupMessage>().await? {
+                self.peer_store.insert(agent_id.clone(), Box::new(peer));
+            } else {
+                bail!("Remote peer did not follow the specified protocol!")
+            }
+        }
+
         Ok(())
     }
 }

@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use anyhow::Result;
 use iroh::EndpointAddr;
 use serde::{Deserialize, Serialize};
@@ -20,7 +18,7 @@ pub(crate) enum SetupMessage {
     /// Host -> New peer
     SessionInformation {
         host_agent_id: String,
-        peers: HashMap<String, EndpointAddr>,
+        peers: Vec<EndpointAddr>,
     },
 
     /// Host -> Peer

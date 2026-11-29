@@ -4,7 +4,7 @@ use iroh::{
     endpoint::{RecvStream, SendStream},
 };
 
-use crate::adapters::network::protocol::{AsyncReceiver, AsyncSender};
+use crate::{adapters::network::protocol::{AsyncReceiver, AsyncSender}, internal::network::Peer};
 
 #[derive(Debug)]
 pub(in crate::adapters::network) struct IrohPeer {
@@ -12,6 +12,8 @@ pub(in crate::adapters::network) struct IrohPeer {
     pub(in crate::adapters::network) sender: SendStream,
     pub(in crate::adapters::network) receiver: RecvStream,
 }
+
+impl Peer for IrohPeer {}
 
 impl AsyncSender for IrohPeer {
     /// Send a message out over the wire.

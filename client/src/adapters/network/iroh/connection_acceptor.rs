@@ -9,8 +9,7 @@ use crate::{
     adapters::network::{
         iroh::peer::IrohPeer,
         protocol::{AsyncReceiver, AsyncSender, SetupMessage},
-    },
-    internal::{core::NetworkToCoreMessage, network::CoreToNetworkMessage},
+    }, internal::{core::NetworkToCoreMessage, network::{CoreToNetworkMessage, SharedPeerStore}},
 };
 
 #[must_use]
@@ -24,7 +23,7 @@ pub(super) struct IrohConnectionAcceptor {
 
     agent_id: String,
     is_host: bool,
-    peers: DashMap<String, IrohPeer>,
+    peers: SharedPeerStore,
 
     core_tx: Arc<Mutex<mpsc::Sender<NetworkToCoreMessage>>>,
     net_rx: Arc<Mutex<mpsc::Receiver<CoreToNetworkMessage>>>,
