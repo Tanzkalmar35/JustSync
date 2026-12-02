@@ -1,26 +1,16 @@
-use just_sync_client::internal::relay_endpoint::RelayEndpoint;
-use std::net::SocketAddr;
-use std::time::Duration;
-use tokio::sync::mpsc;
-
-use just_sync_client::adapters::network::QuicNetworkAdapter;
-use just_sync_client::internal::core::{Core, Event};
-use just_sync_client::internal::fs::FsOps;
-use just_sync_client::internal::handler::EditorCommand;
-use just_sync_client::internal::lsp::TextDocumentContentChangeEvent;
-use just_sync_client::internal::network::{NetworkAdapter, SessionCfg, SessionRole};
-
-#[derive(Clone)]
-struct MockFs;
-impl FsOps for MockFs {
-    fn scan_project_directory(&self, _path: &str) -> Vec<(String, String)> {
-        vec![]
-    }
-
-    fn write_project_files(&self, _files: Vec<(String, String)>) -> anyhow::Result<()> {
-        Ok(())
-    }
-}
+// use just_sync_client::internal::fs::FsOps;
+//
+// #[derive(Clone)]
+// struct MockFs;
+// impl FsOps for MockFs {
+//     fn scan_project_directory(&self, _path: &str) -> Vec<(String, String)> {
+//         vec![]
+//     }
+//
+//     fn write_project_files(&self, _files: Vec<(String, String)>) -> anyhow::Result<()> {
+//         Ok(())
+//     }
+// }
 
 // #[tokio::test]
 // async fn test_full_system_sync() {

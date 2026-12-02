@@ -9,7 +9,8 @@ use crate::{
     adapters::network::{
         iroh::peer::IrohPeer,
         protocol::{AsyncReceiver, AsyncSender, SetupMessage},
-    }, internal::{core::NetworkToCoreMessage, network::{CoreToNetworkMessage, SharedPeerStore}},
+    },
+    internal::{core::NetworkToCoreMessage, network::CoreToNetworkMessage},
 };
 
 #[must_use]
@@ -23,7 +24,7 @@ pub(super) struct IrohConnectionAcceptor {
 
     agent_id: String,
     is_host: bool,
-    peers: SharedPeerStore,
+    peers: Arc<DashMap<String, IrohPeer>>,
 
     core_tx: Arc<Mutex<mpsc::Sender<NetworkToCoreMessage>>>,
     net_rx: Arc<Mutex<mpsc::Receiver<CoreToNetworkMessage>>>,
@@ -64,6 +65,7 @@ impl IrohConnectionAcceptor {
         endpoint: Endpoint,
         agent_id: String,
         is_host: bool,
+        peers: Arc<DashMap<String, IrohPeer>>,
         core_tx: Arc<Mutex<mpsc::Sender<NetworkToCoreMessage>>>,
         net_rx: Arc<Mutex<mpsc::Receiver<CoreToNetworkMessage>>>,
     ) -> Self {
@@ -71,7 +73,7 @@ impl IrohConnectionAcceptor {
             endpoint,
             agent_id,
             is_host,
-            peers: DashMap::new(),
+            peers,
             core_tx,
             net_rx,
         }
@@ -136,7 +138,7 @@ impl IrohConnectionAcceptor {
             peers: self
                 .peers
                 .iter()
-                .map(|entry| (entry.key().clone(), entry.value().addr.clone()))
+                .map(|entry| entry.value().addr.clone())
                 .collect(),
         })
         .await

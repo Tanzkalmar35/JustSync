@@ -1,4 +1,4 @@
-use ring::{digest::{SHA256, digest}, rand::SystemRandom, signature::Ed25519KeyPair};
+use ring::digest::{SHA256, digest};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 

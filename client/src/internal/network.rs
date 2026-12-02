@@ -1,6 +1,5 @@
 use std::{sync::Arc, time::Duration};
 
-use dashmap::DashMap;
 use iroh::EndpointAddr;
 use quinn::{ClientConfig, TransportConfig, VarInt, crypto::rustls::QuicClientConfig};
 use ring::signature::Ed25519KeyPair;
@@ -39,15 +38,10 @@ pub enum SessionRole {
     Peer { session_name: String },
 }
 
-pub trait Peer {}
-
-pub type SharedPeerStore = Arc<DashMap<String, Box<dyn Peer + Send + Sync>>>;
-
 #[async_trait::async_trait]
 pub trait NetworkAdapter: Send {
     async fn start_host(
         agent_id: String,
-        peer_store: SharedPeerStore,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
     ) -> anyhow::Result<impl NetworkAdapter>;
@@ -55,7 +49,6 @@ pub trait NetworkAdapter: Send {
     async fn start_peer(
         agent_id: String,
         host_endpoint: EndpointAddr,
-        peer_store: SharedPeerStore,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
     ) -> anyhow::Result<impl NetworkAdapter>;
