@@ -13,8 +13,10 @@ use crate::{
     adapters::network::{
         iroh::{connection_acceptor::IrohConnectionAcceptor, peer::IrohPeer},
         protocol::{AsyncReceiver, AsyncSender, SetupMessage},
-    }, internal::{
-        core::NetworkToCoreMessage, network::{CoreToNetworkMessage, NetworkAdapter},
+    },
+    internal::{
+        core::NetworkToCoreMessage,
+        network::{CoreToNetworkMessage, NetworkAdapter},
     },
 };
 
@@ -132,7 +134,6 @@ impl IrohNetworkAdapter {
             // Remote is peer
             Some(SetupMessage::Id { agent_id }) => {
                 self.peer_store.insert(agent_id, peer);
-                Ok(())
             }
 
             // Remote is host
@@ -140,22 +141,24 @@ impl IrohNetworkAdapter {
                 host_agent_id,
                 peers,
             }) => {
-                self.recv_session_info(&mut peer).await?;
+                // Recv application files
+                self.recv_state(&mut peer).await?;
 
                 // Insert host as first peer
                 self.peer_store.insert(host_agent_id, peer);
 
                 // Insert all other peers
                 self.build_full_mesh(own_agent_id, peers).await?;
-                return Ok(());
             }
 
             // Invalid protocol
             Some(_) | None => bail!("Invalid initiation protocol!"),
         }
+
+        Ok(())
     }
 
-    async fn recv_session_info(&self, new_peer: &mut IrohPeer) -> anyhow::Result<()> {
+    async fn recv_state(&self, new_peer: &mut IrohPeer) -> anyhow::Result<()> {
         // Receive full application state
         if let Some(SetupMessage::FullSync { files }) = new_peer.recv().await? {
             self.core_tx
@@ -198,6 +201,22 @@ impl IrohNetworkAdapter {
             }
         }
 
+        Ok(())
+    }
+
+    async fn start_event_handler(&self) -> anyhow::Result<()> {
+        while let Some(event) = self.net_rx.lock().await.recv().await {
+            match event {
+                CoreToNetworkMessage::BroadcastCursor { uri, position } => todo!(),
+                CoreToNetworkMessage::BroadcastPatch { uri, patch } => todo!(),
+                CoreToNetworkMessage::SendFullSyncResponse { files } => todo!(),
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn start_net_loop(&self) -> anyhow::Result<()> {
         Ok(())
     }
 }
