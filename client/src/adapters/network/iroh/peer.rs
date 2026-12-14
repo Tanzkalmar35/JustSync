@@ -6,14 +6,22 @@ use iroh::{
 
 use crate::adapters::network::protocol::{AsyncReceiver, AsyncSender};
 
-#[derive(Debug)]
 pub(in crate::adapters::network) struct IrohPeer {
+    pub(in crate::adapters::network) sender: PeerSender,
+    pub(in crate::adapters::network) receiver: PeerReceiver,
+}
+
+#[derive(Debug)]
+pub(in crate::adapters::network) struct PeerSender {
     pub(in crate::adapters::network) addr: EndpointAddr,
     pub(in crate::adapters::network) sender: SendStream,
+}
+
+pub(in crate::adapters::network) struct PeerReceiver {
     pub(in crate::adapters::network) receiver: RecvStream,
 }
 
-impl AsyncSender for IrohPeer {
+impl AsyncSender for PeerSender {
     /// Send a message out over the wire.
     ///
     /// # Arguments
@@ -36,7 +44,7 @@ impl AsyncSender for IrohPeer {
     }
 }
 
-impl AsyncReceiver for IrohPeer {
+impl AsyncReceiver for PeerReceiver {
     /// Waits for a new message to arrive in the given receiver stream, reads it in a predefined format
     /// and attempts deserialization into `T`.
     ///

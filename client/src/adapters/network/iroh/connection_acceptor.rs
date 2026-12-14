@@ -7,7 +7,7 @@ use tokio::sync::{Mutex, mpsc};
 
 use crate::{
     adapters::network::{
-        iroh::peer::IrohPeer,
+        iroh::peer::{IrohPeer, PeerReceiver, PeerSender},
         protocol::{AsyncReceiver, AsyncSender, SetupMessage},
     },
     internal::{core::NetworkToCoreMessage, network::CoreToNetworkMessage},
@@ -24,8 +24,9 @@ pub(super) struct IrohConnectionAcceptor {
 
     agent_id: String,
     is_host: bool,
-    peers: Arc<DashMap<String, IrohPeer>>,
 
+    adapter_inbox: mpsc::Sender<(String, IrohPeer)>,
+    peers: Arc<DashMap<String, PeerSender>>,
     core_tx: Arc<Mutex<mpsc::Sender<NetworkToCoreMessage>>>,
     net_rx: Arc<Mutex<mpsc::Receiver<CoreToNetworkMessage>>>,
 }
@@ -65,7 +66,8 @@ impl IrohConnectionAcceptor {
         endpoint: Endpoint,
         agent_id: String,
         is_host: bool,
-        peers: Arc<DashMap<String, IrohPeer>>,
+        adapter_inbox: mpsc::Sender<(String, IrohPeer)>,
+        peers: Arc<DashMap<String, PeerSender>>,
         core_tx: Arc<Mutex<mpsc::Sender<NetworkToCoreMessage>>>,
         net_rx: Arc<Mutex<mpsc::Receiver<CoreToNetworkMessage>>>,
     ) -> Self {
@@ -73,6 +75,7 @@ impl IrohConnectionAcceptor {
             endpoint,
             agent_id,
             is_host,
+            adapter_inbox,
             peers,
             core_tx,
             net_rx,
@@ -95,11 +98,10 @@ impl IrohConnectionAcceptor {
             let addr =
                 EndpointAddr::from_parts(info.id(), info.into_addrs().map(|addr| addr.into_addr()));
 
-            let peer = IrohPeer {
-                addr,
-                sender: send,
-                receiver: recv,
-            };
+            let sender = PeerSender { addr, sender: send };
+            let receiver = PeerReceiver { receiver: recv };
+            let peer = IrohPeer { sender, receiver };
+
             Ok(peer)
         } else {
             Err(anyhow!("Failed to obtain remote information of new peer"))
@@ -114,11 +116,13 @@ impl IrohConnectionAcceptor {
     /// * `peer` - The new peer that attempts connection
     /// * `agent_id` - The own agent_id used for identifying self on the remote.
     async fn init_peer(&self, peer: IrohPeer, agent_id: String) -> anyhow::Result<()> {
-        return if self.is_host {
-            self.init_peer_as_host(peer, agent_id).await
+        if self.is_host {
+            self.init_peer_as_host(peer, agent_id).await?;
         } else {
-            self.init_peer_default(peer, agent_id).await
+            self.init_peer_default(peer, agent_id).await?;
         };
+
+        Ok(())
     }
 
     /// Runs the initialization protocol for a new peer from the perspective of the session host.
@@ -157,7 +161,8 @@ impl IrohConnectionAcceptor {
             peer.send(&SetupMessage::FullSync { files }).await?;
         }
 
-        self.peers.insert(agent_id, peer);
+        self.adapter_inbox.send((agent_id, peer)).await?;
+
         Ok(())
     }
 
@@ -170,6 +175,12 @@ impl IrohConnectionAcceptor {
     /// * `peer` - The new peer that attempts connection
     /// * `agent_id` - The own agent_id used for identifying self on the remote.
     async fn init_peer_default(&self, mut peer: IrohPeer, agent_id: String) -> anyhow::Result<()> {
-        peer.send(&SetupMessage::Id { agent_id }).await
+        peer.send(&SetupMessage::Id {
+            agent_id: agent_id.clone(),
+        })
+        .await?;
+        self.adapter_inbox.send((agent_id, peer)).await?;
+
+        Ok(())
     }
 }

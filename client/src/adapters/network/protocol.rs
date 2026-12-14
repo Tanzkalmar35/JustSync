@@ -10,6 +10,13 @@ pub(crate) trait AsyncReceiver {
     async fn recv<T: serde::de::DeserializeOwned>(&mut self) -> Result<Option<T>>;
 }
 
+#[derive(Serialize, Deserialize, Debug)]
+pub(crate) enum NetworkMessage {
+    SetupMessage(SetupMessage),
+    ControlMessage(ControlMessage),
+    Event(WireEvent),
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub(crate) enum SetupMessage {
     /// Peer -> Peer/Host
@@ -26,6 +33,7 @@ pub(crate) enum SetupMessage {
 }
 
 // Messages for controlling the session - always sent out by the host.
+#[derive(Serialize, Deserialize, Debug)]
 pub(crate) enum ControlMessage {
     // Freeze the session, e.g. the network traffic
     Freeze { reason: String },
