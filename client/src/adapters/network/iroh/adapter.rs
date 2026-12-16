@@ -1,4 +1,4 @@
-use std::{sync::Arc, thread};
+use std::sync::Arc;
 
 use anyhow::{anyhow, bail};
 use dashmap::DashMap;
@@ -8,16 +8,14 @@ use iroh::{
     protocol::Router,
 };
 use tokio::sync::{Mutex, mpsc};
+use tracing::error;
 
 use crate::{
     adapters::network::{
         iroh::{
-            connection_acceptor::IrohConnectionAcceptor,
-            peer::{IrohPeer, PeerReceiver, PeerSender},
-        },
-        protocol::{AsyncReceiver, AsyncSender, NetworkMessage, SetupMessage},
-    },
-    internal::{
+            connection_acceptor::IrohConnectionAcceptor, event_handler::EventHandler, peer::{IrohPeer, PeerReceiver, PeerSender},
+        }, protocol::{AsyncReceiver, AsyncSender, NetworkMessage, SetupMessage},
+    }, internal::{
         core::NetworkToCoreMessage,
         network::{CoreToNetworkMessage, NetworkAdapter},
     },
@@ -212,13 +210,19 @@ impl IrohNetworkAdapter {
     }
 
     async fn start_recv_loops(&mut self) -> anyhow::Result<()> {
-        while let Some((agent_id, peer)) = self.adapter_inbox.recv().await {
-            let recv = peer.receiver;
+        while let Some((agent_id, mut peer)) = self.adapter_inbox.recv().await {
             self.peer_store.insert(agent_id, peer.sender);
 
-            thread::spawn(async move {
-                while let Ok(Some(msg)) = recv.recv::<NetworkMessage>().await {
-                    println!("{:?}", msg);
+            tokio::spawn(async move {
+                loop {
+                    match peer.receiver.recv::<NetworkMessage>().await {
+                        Ok(Some(msg)) => EventHandler::handle_network_message(msg, &agent_id),
+                        Ok(None) => break,
+                        Err(e) => {
+                            error!("receiving msg from peer failed: {e}");
+                            break;
+                        }
+                    }
                 }
             });
         }

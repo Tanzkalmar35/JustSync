@@ -18,35 +18,6 @@
 // /// The `Event` translation result.
 // #[must_use]
 // pub fn into_internal(cmd: WireEvent, agent_id: &str, is_host: bool) -> NetworkToCoreMessage {
-//     match cmd {
-//         WireEvent::Patch { uri, data } => {
-//             debug!("[Net] Received patch for {}", uri);
-//             NetworkToCoreMessage::RemotePatch { uri, patch: data }
-//         }
-//         WireEvent::Cursor { uri, position } => {
-//             let (line, char) = position;
-//             NetworkToCoreMessage::RemoteCursorChange {
-//                 agent_id: agent_id.to_string(),
-//                 uri,
-//                 position: Position {
-//                     line,
-//                     character: char,
-//                 },
-//             }
-//         }
-//         WireEvent::RequestFullSync => {
-//             if is_host {
-//                 debug!("[Net] Received full sync request");
-//                 NetworkToCoreMessage::PeerRequestedSync
-//             } else {
-//                 NetworkToCoreMessage::Ignoring
-//             }
-//         }
-//         WireEvent::FullSyncResponse { files } => {
-//             debug!("[Net] Received full sync containing {} files", files.len());
-//             NetworkToCoreMessage::RemoteFullSync { files }
-//         }
-//     }
 // }
 //
 // /// Translates a message from the insides of just_sync_client into a message that's ready for network sync.

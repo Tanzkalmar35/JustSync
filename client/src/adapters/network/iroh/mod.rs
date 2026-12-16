@@ -1,4 +1,4 @@
 mod connection_acceptor;
 mod peer;
 mod adapter;
-mod handler;
+mod event_handler;
