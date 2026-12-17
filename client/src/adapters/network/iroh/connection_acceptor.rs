@@ -49,7 +49,7 @@ impl iroh::protocol::ProtocolHandler for IrohConnectionAcceptor {
         // TODO: Possibly freeze session for this time?
 
         // Expect the new peer to immediatly send their identification including agent_id
-        match peer.recv().await.map_err(|e| err_accept(&e.to_string()))? {
+       match peer.receiver.recv().await.map_err(|e| err_accept(&e.to_string()))? {
             Some(SetupMessage::Id { agent_id }) => self
                 .init_peer(peer, agent_id)
                 .await
@@ -137,7 +137,7 @@ impl IrohConnectionAcceptor {
     /// * `agent_id` - The own agent_id used for identifying self on the remote.
     async fn init_peer_as_host(&self, mut peer: IrohPeer, agent_id: String) -> anyhow::Result<()> {
         // Provide all necessary session information to new peer
-        peer.send(&SetupMessage::SessionInformation {
+        peer.sender.send(&SetupMessage::SessionInformation {
             host_agent_id: self.agent_id.clone(),
             peers: self
                 .peers
@@ -158,7 +158,7 @@ impl IrohConnectionAcceptor {
         if let Some(CoreToNetworkMessage::SendFullSyncResponse { files }) =
             self.net_rx.lock().await.recv().await
         {
-            peer.send(&SetupMessage::FullSync { files }).await?;
+            peer.sender.send(&SetupMessage::FullSync { files }).await?;
         }
 
         self.adapter_inbox.send((agent_id, peer)).await?;
@@ -175,7 +175,7 @@ impl IrohConnectionAcceptor {
     /// * `peer` - The new peer that attempts connection
     /// * `agent_id` - The own agent_id used for identifying self on the remote.
     async fn init_peer_default(&self, mut peer: IrohPeer, agent_id: String) -> anyhow::Result<()> {
-        peer.send(&SetupMessage::Id {
+        peer.sender.send(&SetupMessage::Id {
             agent_id: agent_id.clone(),
         })
         .await?;

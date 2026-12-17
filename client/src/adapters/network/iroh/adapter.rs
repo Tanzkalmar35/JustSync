@@ -13,9 +13,13 @@ use tracing::error;
 use crate::{
     adapters::network::{
         iroh::{
-            connection_acceptor::IrohConnectionAcceptor, event_handler::EventHandler, peer::{IrohPeer, PeerReceiver, PeerSender},
-        }, protocol::{AsyncReceiver, AsyncSender, NetworkMessage, SetupMessage},
-    }, internal::{
+            connection_acceptor::IrohConnectionAcceptor,
+            event_handler::EventHandler,
+            peer::{IrohPeer, PeerReceiver, PeerSender},
+        },
+        protocol::{AsyncReceiver, AsyncSender, SetupMessage, WireEvent},
+    },
+    internal::{
         core::NetworkToCoreMessage,
         network::{CoreToNetworkMessage, NetworkAdapter},
     },
@@ -105,7 +109,7 @@ impl IrohNetworkAdapter {
 
         endpoint.online().await;
 
-        Ok(Self {
+        let mut adapter = Self {
             endpoint,
             router,
             adapter_inbox: inbox,
@@ -113,7 +117,11 @@ impl IrohNetworkAdapter {
             net_rx: shared_net_rx,
             is_host,
             peer_store,
-        })
+        };
+
+        adapter.start_recv_loops();
+
+        Ok(adapter)
     }
 
     async fn init(
@@ -211,18 +219,22 @@ impl IrohNetworkAdapter {
 
     async fn start_recv_loops(&mut self) -> anyhow::Result<()> {
         while let Some((agent_id, mut peer)) = self.adapter_inbox.recv().await {
-            self.peer_store.insert(agent_id, peer.sender);
+            self.peer_store.insert(agent_id.clone(), peer.sender);
+            let core_tx = self.core_tx.lock().await.clone();
 
             tokio::spawn(async move {
                 loop {
-                    match peer.receiver.recv::<NetworkMessage>().await {
-                        Ok(Some(msg)) => EventHandler::handle_network_message(msg, &agent_id),
+                    match peer.receiver.recv::<WireEvent>().await {
+                        Ok(Some(msg)) => {
+                            let cmd = EventHandler::handle_wire_event(msg, agent_id.clone());
+                            core_tx.send(cmd);
+                        }
                         Ok(None) => break,
                         Err(e) => {
                             error!("receiving msg from peer failed: {e}");
                             break;
                         }
-                    }
+                    };
                 }
             });
         }
@@ -239,10 +251,6 @@ impl IrohNetworkAdapter {
             }
         }
 
-        Ok(())
-    }
-
-    async fn start_net_loop(&self) -> anyhow::Result<()> {
         Ok(())
     }
 }
