@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail};
-use dashmap::DashMap;
+use dashmap::{DashMap, mapref::multiple::RefMulti};
 use iroh::{
     Endpoint, EndpointAddr, SecretKey,
     endpoint::{RecvStream, SendStream, presets},
@@ -244,10 +244,12 @@ impl IrohNetworkAdapter {
 
     async fn start_event_handler(&self) -> anyhow::Result<()> {
         while let Some(event) = self.net_rx.lock().await.recv().await {
-            match event {
-                CoreToNetworkMessage::BroadcastCursor { uri, position } => todo!(),
-                CoreToNetworkMessage::BroadcastPatch { uri, patch } => todo!(),
-                CoreToNetworkMessage::SendFullSyncResponse { files } => todo!(),
+            let wire_event =
+                EventHandler::handle_outgoing_event(event).map_err(|e| anyhow!("{e}"))?;
+
+            for mut entry in self.peer_store.iter_mut() {
+                let value: &mut PeerSender = &mut *entry;
+                value.send(&wire_event).await?;
             }
         }
 
