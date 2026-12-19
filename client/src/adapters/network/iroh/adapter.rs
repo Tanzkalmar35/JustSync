@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail};
-use dashmap::{DashMap, mapref::multiple::RefMulti};
+use dashmap::DashMap;
 use iroh::{
     Endpoint, EndpointAddr, SecretKey,
     endpoint::{RecvStream, SendStream, presets},
@@ -119,7 +119,7 @@ impl IrohNetworkAdapter {
             peer_store,
         };
 
-        adapter.start_recv_loops();
+        adapter.start_recv_loops().await?;
 
         Ok(adapter)
     }
@@ -227,7 +227,10 @@ impl IrohNetworkAdapter {
                     match peer.receiver.recv::<WireEvent>().await {
                         Ok(Some(msg)) => {
                             let cmd = EventHandler::handle_wire_event(msg, agent_id.clone());
-                            core_tx.send(cmd);
+                            if let Err(e) = core_tx.send(cmd).await {
+                                error!("{e}");
+                                // TODO: Handle
+                            }
                         }
                         Ok(None) => break,
                         Err(e) => {
