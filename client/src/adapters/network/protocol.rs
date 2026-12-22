@@ -2,6 +2,8 @@ use anyhow::Result;
 use iroh::EndpointAddr;
 use serde::{Deserialize, Serialize};
 
+use crate::internal::network::SessionInvitation;
+
 pub(crate) trait AsyncSender {
     async fn send<T: serde::Serialize>(&mut self, message: &T) -> anyhow::Result<()>;
 }
@@ -54,3 +56,11 @@ pub(crate) enum WireEvent {
         position: (usize, usize),
     },
 }
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct IrohSessionInvitation {
+    pub(crate) host_endpoint: EndpointAddr,
+    pub(crate) secret: [u8; 32],
+}
+
+impl SessionInvitation for IrohSessionInvitation {}

@@ -38,6 +38,8 @@ pub enum SessionRole {
     Peer { session_name: String },
 }
 
+pub trait SessionInvitation {}
+
 #[async_trait::async_trait]
 pub trait NetworkAdapter: Send {
     async fn start_host(
@@ -52,6 +54,8 @@ pub trait NetworkAdapter: Send {
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
     ) -> anyhow::Result<impl NetworkAdapter>;
+
+    fn generate_invite(&self) -> impl SessionInvitation;
 
     async fn shutdown(&self) -> anyhow::Result<()>;
 }

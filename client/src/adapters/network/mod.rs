@@ -1,3 +1,6 @@
-pub(crate) mod iroh;
-pub(crate) mod mapping;
-pub(crate) mod protocol;
+pub mod adapter;
+mod connection_acceptor;
+mod event_handler;
+mod peer;
+mod protocol;
+

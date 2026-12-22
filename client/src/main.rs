@@ -6,13 +6,13 @@ use tracing::{error, info};
 use uuid::Uuid;
 
 use just_sync_client::{
-    adapters::{fs::FileSystem, handler::StdioAdapter},
+    adapters::{fs::FileSystem, handler::StdioAdapter, network::iroh::adapter::IrohNetworkAdapter},
     context::{ClientContext, ClientMode},
     internal::{
         core::{Core, NetworkToCoreMessage},
         fs::FsOps,
         handler::EditorAdapter,
-        network::CoreToNetworkMessage,
+        network::{CoreToNetworkMessage, NetworkAdapter},
     },
     logger,
 };
@@ -54,6 +54,14 @@ pub async fn main() {
     //     keypair: generate_keypair().expect("Unable to generate ed25519 private/public keypair")
     // };
     let net_to_core_tx = core_tx.clone();
+
+    if invitation.is_none() {
+        IrohNetworkAdapter::start_host(agent_id.clone(), net_to_core_tx, net_rx)
+            .await
+            .unwrap();
+    } else {
+        IrohNetworkAdapter::start_peer(agent_id.clone(), host_endpoint, net_to_core_tx, net_rx);
+    }
 
     // tokio::spawn(async move {
     //     if let Err(e) = QuicNetworkAdapter::connect_and_run(session, net_to_core_tx, net_rx).await {

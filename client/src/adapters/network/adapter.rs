@@ -12,22 +12,20 @@ use tracing::error;
 
 use crate::{
     adapters::network::{
-        iroh::{
-            connection_acceptor::IrohConnectionAcceptor,
-            event_handler::EventHandler,
-            peer::{IrohPeer, PeerReceiver, PeerSender},
-        },
-        protocol::{AsyncReceiver, AsyncSender, SetupMessage, WireEvent},
+        connection_acceptor::IrohConnectionAcceptor,
+        event_handler::EventHandler,
+        peer::{IrohPeer, PeerReceiver, PeerSender},
+        protocol::{AsyncReceiver, AsyncSender, IrohSessionInvitation, SetupMessage, WireEvent},
     },
     internal::{
         core::NetworkToCoreMessage,
-        network::{CoreToNetworkMessage, NetworkAdapter},
+        network::{CoreToNetworkMessage, NetworkAdapter, SessionInvitation},
     },
 };
 
 const ALPN: &str = "justsync_v1";
 
-pub(crate) struct IrohNetworkAdapter {
+pub struct IrohNetworkAdapter {
     endpoint: Endpoint,
     router: Router,
 
@@ -35,8 +33,6 @@ pub(crate) struct IrohNetworkAdapter {
     core_tx: Arc<Mutex<mpsc::Sender<NetworkToCoreMessage>>>,
     net_rx: Arc<Mutex<mpsc::Receiver<CoreToNetworkMessage>>>,
     peer_store: Arc<DashMap<String, PeerSender>>,
-
-    is_host: bool,
 }
 
 #[async_trait::async_trait]
@@ -66,6 +62,15 @@ impl NetworkAdapter for IrohNetworkAdapter {
         adapter.init(host_endpoint, send, recv, agent_id).await?;
 
         Ok(adapter)
+    }
+
+    fn generate_invite(&self) -> impl SessionInvitation {
+        let secret: [u8; 32] = rand::random();
+
+        IrohSessionInvitation {
+            host_endpoint: self.endpoint.addr(),
+            secret: secret,
+        }
     }
 
     async fn shutdown(&self) -> anyhow::Result<()> {
@@ -115,11 +120,11 @@ impl IrohNetworkAdapter {
             adapter_inbox: inbox,
             core_tx: shared_core_tx,
             net_rx: shared_net_rx,
-            is_host,
             peer_store,
         };
 
         adapter.start_recv_loops().await?;
+        adapter.start_event_handler().await?;
 
         Ok(adapter)
     }
