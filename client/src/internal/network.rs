@@ -1,8 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use iroh::EndpointAddr;
 use quinn::{ClientConfig, TransportConfig, VarInt, crypto::rustls::QuicClientConfig};
-use ring::signature::Ed25519KeyPair;
 use tokio::sync::mpsc;
 
 use crate::internal::{core::NetworkToCoreMessage, crypto::NoVerifier};
@@ -22,23 +20,9 @@ pub enum CoreToNetworkMessage {
     },
 }
 
-pub struct SessionCfg {
-    pub agent_id: String,
-
-    /// Holds an invariant: None means the session is host - Some(..) means joining peer.
-    pub invitation: Option<String>,
-
-    /// The Ed25519 private/public keypair used for authentication.
-    pub keypair: Ed25519KeyPair,
+pub trait SessionInvitation {
+    fn parse(invitation: &str) -> Self;
 }
-
-#[derive(Clone)]
-pub enum SessionRole {
-    Host {},
-    Peer { session_name: String },
-}
-
-pub trait SessionInvitation {}
 
 #[async_trait::async_trait]
 pub trait NetworkAdapter: Send {
@@ -50,7 +34,7 @@ pub trait NetworkAdapter: Send {
 
     async fn start_peer(
         agent_id: String,
-        host_endpoint: EndpointAddr,
+        host_endpoint: String,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
     ) -> anyhow::Result<impl NetworkAdapter>;

@@ -16,6 +16,10 @@ env:
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: 1
 
+defaults:
+  run:
+    working-directory: client
+
 jobs:
   # ── Formatting ─────────────────────────────────────────────────────────────
   fmt:
@@ -46,6 +50,8 @@ jobs:
 
       - name: Cache dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "client -> target"
 
       - name: Run Clippy
         run: cargo clippy --all-targets --all-features -- -D warnings

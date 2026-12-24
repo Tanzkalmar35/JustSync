@@ -2,7 +2,10 @@ use clap::{Parser, Subcommand};
 
 #[derive(Parser, Debug)]
 #[command(name = "just_sync_client")]
-#[command(version = "0.1", about = "A real-time, editor agnostic collaboration engine")]
+#[command(
+    version = "0.1",
+    about = "A real-time, editor agnostic collaboration engine"
+)]
 pub struct ClientContext {
     #[command(subcommand)]
     pub mode: ClientMode,

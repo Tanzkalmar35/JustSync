@@ -55,8 +55,7 @@ impl AsyncReceiver for PeerReceiver {
     /// # Returns
     ///
     /// * `Ok(Some(msg: T))` if successful
-    /// * `Err(e)` if the msg has no length prefix, or if reading the new message or deserializing it
-    /// fails.
+    /// * `Err(e)` if the msg has no length prefix, or if reading the new message or deserializing it fails.
     /// * `Ok(None)` if reading the new message's length prefix fails.
     async fn recv<T: serde::de::DeserializeOwned>(&mut self) -> anyhow::Result<Option<T>> {
         // 4 byte length prefix

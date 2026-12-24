@@ -83,7 +83,7 @@ pub struct Core {
 
     // The Outputs
     network_tx: mpsc::Sender<CoreToNetworkMessage>, // Send patches to peers
-    editor_tx: mpsc::Sender<EditorCommand>,       // Send edits to editor
+    editor_tx: mpsc::Sender<EditorCommand>,         // Send edits to editor
 
     // Keeps track of "dirty" files, eg files that are tagged for sync
     dirty_files: HashSet<String>,
@@ -116,7 +116,12 @@ impl Core {
     /// * `rx` - The channel to pull messages from.
     /// * `is_host` - Whether the localhost peer is the hosting peer of the session.
     /// * `fs` - The filesystem adapter to use.
-    pub async fn run(mut self, mut rx: mpsc::Receiver<NetworkToCoreMessage>, is_host: bool, fs: impl FsOps) {
+    pub async fn run(
+        mut self,
+        mut rx: mpsc::Receiver<NetworkToCoreMessage>,
+        is_host: bool,
+        fs: impl FsOps,
+    ) {
         let mut flush_timer = tokio::time::interval(Duration::from_millis(5));
 
         loop {

@@ -45,7 +45,11 @@ pub fn is_ignored(uri: &str) -> bool {
 /// * `header` - The lsp header of the didOpen message.
 /// * `to_core` - The Handler -> Core stream.
 /// * `root` - The project root.
-pub async fn handle_open_cmd(header: LspHeader, to_core: &mpsc::Sender<NetworkToCoreMessage>, root: &str) {
+pub async fn handle_open_cmd(
+    header: LspHeader,
+    to_core: &mpsc::Sender<NetworkToCoreMessage>,
+    root: &str,
+) {
     if let Some(params_val) = header.params {
         match serde_json::from_value::<DidOpenParams>(params_val) {
             Ok(params) => {
@@ -73,7 +77,11 @@ pub async fn handle_open_cmd(header: LspHeader, to_core: &mpsc::Sender<NetworkTo
 /// * `header` - The lsp header of the didChange message.
 /// * `to_core` - The Handler -> Core stream.
 /// * `root` - The project root.
-pub async fn handle_change_cmd(header: LspHeader, to_core: &mpsc::Sender<NetworkToCoreMessage>, root: &str) {
+pub async fn handle_change_cmd(
+    header: LspHeader,
+    to_core: &mpsc::Sender<NetworkToCoreMessage>,
+    root: &str,
+) {
     if let Some(params_val) = header.params {
         match serde_json::from_value::<DidChangeParams>(params_val) {
             Ok(params) => {
@@ -107,12 +115,18 @@ pub async fn handle_change_cmd(header: LspHeader, to_core: &mpsc::Sender<Network
 /// * `header` - The lsp header of the didClose message.
 /// * `to_core` - The Handler -> Core stream.
 /// * `root` - The project root.
-pub async fn handle_close_cmd(header: LspHeader, to_core: &mpsc::Sender<NetworkToCoreMessage>, root: &str) {
+pub async fn handle_close_cmd(
+    header: LspHeader,
+    to_core: &mpsc::Sender<NetworkToCoreMessage>,
+    root: &str,
+) {
     if let Some(params_val) = header.params
         && let Ok(params) = serde_json::from_value::<DidCloseParams>(params_val)
     {
         let uri = to_relative_path(&params.text_document.uri, root);
-        let _ = to_core.send(NetworkToCoreMessage::ClientDidClose { uri }).await;
+        let _ = to_core
+            .send(NetworkToCoreMessage::ClientDidClose { uri })
+            .await;
     }
 }
 
@@ -123,7 +137,11 @@ pub async fn handle_close_cmd(header: LspHeader, to_core: &mpsc::Sender<NetworkT
 /// * `header` - The lsp header of the didClose message.
 /// * `to_core` - The Handler -> Core stream.
 /// * `root` - The project root.
-pub async fn handle_cursor_cmd(header: LspHeader, to_core: &mpsc::Sender<NetworkToCoreMessage>, root: &str) {
+pub async fn handle_cursor_cmd(
+    header: LspHeader,
+    to_core: &mpsc::Sender<NetworkToCoreMessage>,
+    root: &str,
+) {
     if let Some(params_val) = header.params
         && let Ok(params) = serde_json::from_value::<CursorPositionParams>(params_val)
     {

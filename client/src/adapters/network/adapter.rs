@@ -47,19 +47,22 @@ impl NetworkAdapter for IrohNetworkAdapter {
 
     async fn start_peer(
         agent_id: String,
-        host_endpoint: EndpointAddr,
+        invitation_str: String,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
     ) -> anyhow::Result<impl NetworkAdapter> {
         let adapter = Self::setup(agent_id.clone(), false, core_tx, net_rx).await?;
+        let invitation = IrohSessionInvitation::parse(&invitation_str);
 
         // Initiate connection to host & complete setup procedure
         let conn = adapter
             .endpoint
-            .connect(host_endpoint.clone(), ALPN.as_bytes())
+            .connect(invitation.host_endpoint.clone(), ALPN.as_bytes())
             .await?;
         let (send, recv) = conn.open_bi().await?;
-        adapter.init(host_endpoint, send, recv, agent_id).await?;
+        adapter
+            .init(invitation.host_endpoint, send, recv, agent_id)
+            .await?;
 
         Ok(adapter)
     }
@@ -69,7 +72,7 @@ impl NetworkAdapter for IrohNetworkAdapter {
 
         IrohSessionInvitation {
             host_endpoint: self.endpoint.addr(),
-            secret: secret,
+            secret,
         }
     }
 
@@ -256,7 +259,7 @@ impl IrohNetworkAdapter {
                 EventHandler::handle_outgoing_event(event).map_err(|e| anyhow!("{e}"))?;
 
             for mut entry in self.peer_store.iter_mut() {
-                let value: &mut PeerSender = &mut *entry;
+                let value: &mut PeerSender = &mut entry;
                 value.send(&wire_event).await?;
             }
         }

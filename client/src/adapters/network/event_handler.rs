@@ -57,9 +57,11 @@ impl EventHandler {
             CoreToNetworkMessage::BroadcastPatch { uri, patch } => {
                 Ok(WireEvent::Patch { uri, data: patch })
             }
-            CoreToNetworkMessage::SendFullSyncResponse { files: _ } => Err(EventProtocolError::new(
-                "Full sync request dropped during normal message flow".to_string(),
-            )),
+            CoreToNetworkMessage::SendFullSyncResponse { files: _ } => {
+                Err(EventProtocolError::new(
+                    "Full sync request dropped during normal message flow".to_string(),
+                ))
+            }
         }
     }
 }
