@@ -6,9 +6,15 @@ use tracing::{error, info};
 use uuid::Uuid;
 
 use just_sync_client::{
-    adapters::{fs::FileSystem, handler::StdioAdapter, network::adapter::IrohNetworkAdapter}, context::{ClientContext, ClientMode}, internal::{
-        core::{Core, NetworkToCoreMessage}, fs::FsOps, handler::{EditorAdapter, EditorCommand}, network::{CoreToNetworkMessage, NetworkAdapter},
-    }, logger,
+    adapters::{fs::FileSystem, handler::StdioAdapter, network::adapter::IrohNetworkAdapter},
+    context::{ClientContext, ClientMode},
+    internal::{
+        core::{Core, NetworkToCoreMessage},
+        fs::FsOps,
+        handler::{EditorAdapter, EditorCommand},
+        network::{CoreToNetworkMessage, NetworkAdapter},
+    },
+    logger,
 };
 
 #[tokio::main]
