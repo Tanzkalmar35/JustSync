@@ -8,7 +8,7 @@ use iroh::{
 };
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinSet;
-use tracing::{debug, warn};
+use tracing::{debug, warn, error};
 
 use crate::{
     adapters::network::{
