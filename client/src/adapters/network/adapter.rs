@@ -7,7 +7,8 @@ use iroh::{
     protocol::Router,
 };
 use tokio::sync::{Mutex, mpsc};
-use tracing::{debug, error};
+use tokio::task::JoinSet;
+use tracing::{debug, warn};
 
 use crate::{
     adapters::network::{
@@ -49,7 +50,7 @@ impl NetworkAdapter for IrohNetworkAdapter {
         invitation_str: String,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
-    ) -> Result<impl NetworkAdapter, NetworkAdapterError> {
+    ) -> Result<Self, NetworkAdapterError> {
         let adapter = Self::setup(agent_id.clone(), false, core_tx, net_rx).await?;
         let invitation = IrohSessionInvitation::parse(&invitation_str)?;
         let host_peer = invitation.host_endpoint.id.to_string();
@@ -81,6 +82,19 @@ impl NetworkAdapter for IrohNetworkAdapter {
         IrohSessionInvitation {
             host_endpoint: self.endpoint.addr(),
             secret,
+        }
+    }
+
+    async fn run(&mut self) -> Result<(), NetworkAdapterError> {
+        let inbox = &mut self.adapter_inbox;
+        let core_tx = self.core_tx.lock().await.clone();
+        let incoming_peers = self.peer_store.clone();
+        let outgoing_peers = self.peer_store.clone();
+        let net_rx = self.net_rx.clone();
+
+        tokio::select! {
+            result = Self::recv_incoming(inbox, core_tx, incoming_peers) => result,
+            result = Self::broadcast_outgoing(net_rx, outgoing_peers) => result,
         }
     }
 
@@ -126,19 +140,14 @@ impl IrohNetworkAdapter {
 
         endpoint.online().await;
 
-        let mut adapter = Self {
+        Ok(Self {
             endpoint,
             router,
             adapter_inbox: inbox,
             core_tx: shared_core_tx,
             net_rx: shared_net_rx,
             peer_store,
-        };
-
-        adapter.start_recv_loops().await?;
-        adapter.start_event_handler().await?;
-
-        Ok(adapter)
+        })
     }
 
     async fn init(
@@ -289,57 +298,110 @@ impl IrohNetworkAdapter {
         Ok(())
     }
 
-    async fn start_recv_loops(&mut self) -> Result<(), NetworkAdapterError> {
-        while let Some((agent_id, mut peer)) = self.adapter_inbox.recv().await {
-            self.peer_store.insert(agent_id.clone(), peer.sender);
-            let core_tx = self.core_tx.lock().await.clone();
+    async fn recv_incoming(
+        inbox: &mut mpsc::Receiver<(String, IrohPeer)>,
+        core_tx: mpsc::Sender<NetworkToCoreMessage>,
+        peer_store: Arc<DashMap<String, PeerSender>>,
+    ) -> Result<(), NetworkAdapterError> {
+        let mut peer_tasks = JoinSet::new();
 
-            // INTENTIONAL: peer tasks are currently detached; lifecycle and error
-            // propagation are handled by the network supervision refactor.
-            drop(tokio::spawn(async move {
-                loop {
-                    match peer.receiver.recv::<WireEvent>().await {
-                        Ok(Some(msg)) => {
-                            let cmd = EventHandler::handle_wire_event(msg, agent_id.clone());
-                            if let Err(error) = core_tx.send(cmd).await {
-                                error!(peer = %agent_id, %error, "failed to deliver network event to core");
-                                return;
+        loop {
+            tokio::select! {
+                incoming = inbox.recv() => {
+                    let Some((agent_id, peer)) = incoming else {
+                        return Err(NetworkAdapterError::IncomingChannelClosed);
+                    };
+
+                    let IrohPeer { sender, mut receiver } = peer;
+                    peer_store.insert(agent_id.clone(), sender);
+                    let task_core_tx = core_tx.clone();
+
+                    peer_tasks.spawn(async move {
+                        let result = loop {
+                            match receiver.recv::<WireEvent>().await {
+                                Ok(Some(msg)) => {
+                                    let cmd = EventHandler::handle_wire_event(msg, agent_id.clone());
+                                    if let Err(source) = task_core_tx.send(cmd).await {
+                                        break Err(NetworkAdapterError::CoreChannelClosed(source));
+                                    }
+                                }
+                                Ok(None) => break Ok(()),
+                                Err(source) => {
+                                    break Err(NetworkAdapterError::Recv {
+                                        peer: agent_id.clone(),
+                                        source,
+                                    });
+                                }
                             }
+                        };
+
+                        (agent_id, result)
+                    });
+                }
+                Some(joined) = peer_tasks.join_next(), if !peer_tasks.is_empty() => {
+                    match joined {
+                        Ok((peer_id, Ok(()))) => {
+                            peer_store.remove(&peer_id);
+                            debug!(peer = %peer_id, "peer disconnected");
                         }
-                        Ok(None) => {
-                            debug!(peer = %agent_id, "peer closed connection");
-                            return;
+                        Ok((_, Err(error @ NetworkAdapterError::CoreChannelClosed(_)))) => {
+                            return Err(error);
                         }
-                        Err(error) => {
-                            error!(peer = %agent_id, %error, "receiving message from peer failed");
-                            return;
+                        Ok((peer_id, Err(error))) => {
+                            peer_store.remove(&peer_id);
+                            warn!(
+                                peer = %peer_id,
+                                error = ?error,
+                                "peer receive loop failed; dropping peer"
+                            );
                         }
+                        Err(source) => return Err(NetworkAdapterError::PeerTask(source)),
                     }
                 }
-            }));
+            }
         }
-
-        Ok(())
     }
 
-    async fn start_event_handler(&self) -> Result<(), NetworkAdapterError> {
-        while let Some(event) = self.net_rx.lock().await.recv().await {
+    async fn broadcast_outgoing(
+        net_rx: Arc<Mutex<mpsc::Receiver<CoreToNetworkMessage>>>,
+        peer_store: Arc<DashMap<String, PeerSender>>,
+    ) -> Result<(), NetworkAdapterError> {
+        loop {
+            let event = {
+                let mut receiver = net_rx.lock().await;
+                receiver.recv().await
+            };
+            let Some(event) = event else {
+                return Err(NetworkAdapterError::NetworkChannelClosed);
+            };
+
             let wire_event = EventHandler::handle_outgoing_event(event).map_err(|error| {
                 NetworkAdapterError::Protocol {
                     reason: error.to_string(),
                 }
             })?;
 
-            for mut entry in self.peer_store.iter_mut() {
-                let peer = entry.key().clone();
-                let value: &mut PeerSender = &mut entry;
-                value
-                    .send(&wire_event)
-                    .await
-                    .map_err(|source| NetworkAdapterError::Send { peer, source })?;
+            let peer_ids: Vec<String> =
+                peer_store.iter().map(|entry| entry.key().clone()).collect();
+
+            for peer_id in peer_ids {
+                let Some((_, mut sender)) = peer_store.remove(&peer_id) else {
+                    continue;
+                };
+
+                match sender.send(&wire_event).await {
+                    Ok(()) => {
+                        peer_store.insert(peer_id, sender);
+                    }
+                    Err(source) => {
+                        warn!(
+                            peer = %peer_id,
+                            error = %source,
+                            "failed to broadcast event to peer; dropping peer"
+                        );
+                    }
+                }
             }
         }
-
-        Ok(())
     }
 }
