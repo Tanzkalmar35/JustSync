@@ -7,8 +7,8 @@ use tokio::sync::{Mutex, mpsc};
 
 use crate::{
     adapters::network::{
+        AsyncReceiver, AsyncSender, SetupMessage,
         peer::{IrohPeer, PeerReceiver, PeerSender},
-        protocol::{AsyncReceiver, AsyncSender, SetupMessage},
     },
     internal::{core::NetworkToCoreMessage, network::CoreToNetworkMessage},
 };

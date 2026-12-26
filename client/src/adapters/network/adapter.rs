@@ -12,14 +12,14 @@ use tracing::error;
 
 use crate::{
     adapters::network::{
+        IrohSessionInvitation, SetupMessage, WireEvent,
         connection_acceptor::IrohConnectionAcceptor,
         event_handler::EventHandler,
         peer::{IrohPeer, PeerReceiver, PeerSender},
-        protocol::{AsyncReceiver, AsyncSender, IrohSessionInvitation, SetupMessage, WireEvent},
     },
     internal::{
         core::NetworkToCoreMessage,
-        network::{CoreToNetworkMessage, NetworkAdapter, SessionInvitation},
+        network::{CoreToNetworkMessage, NetworkAdapter, NetworkAdapterError, SessionInvitation},
     },
 };
 
@@ -41,7 +41,7 @@ impl NetworkAdapter for IrohNetworkAdapter {
         agent_id: String,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self, NetworkAdapterError> {
         Self::setup(agent_id, true, core_tx, net_rx).await
     }
 
@@ -50,7 +50,7 @@ impl NetworkAdapter for IrohNetworkAdapter {
         invitation_str: String,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
-    ) -> anyhow::Result<impl NetworkAdapter> {
+    ) -> Result<impl NetworkAdapter, NetworkAdapterError> {
         let adapter = Self::setup(agent_id.clone(), false, core_tx, net_rx).await?;
         let invitation = IrohSessionInvitation::parse(&invitation_str);
 
@@ -58,8 +58,13 @@ impl NetworkAdapter for IrohNetworkAdapter {
         let conn = adapter
             .endpoint
             .connect(invitation.host_endpoint.clone(), ALPN.as_bytes())
-            .await?;
-        let (send, recv) = conn.open_bi().await?;
+            .await
+            .map_err(|e| NetworkAdapterError::RecvFailed(Box::new(e)))?;
+        let (send, recv) = conn
+            .open_bi()
+            .await
+            .map_err(|e| NetworkAdapterError::OpenConnFailed(Box::new(e)))?;
+
         adapter
             .init(invitation.host_endpoint, send, recv, agent_id)
             .await?;
@@ -90,12 +95,16 @@ impl IrohNetworkAdapter {
         is_host: bool,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
-    ) -> anyhow::Result<IrohNetworkAdapter> {
+    ) -> Result<IrohNetworkAdapter, NetworkAdapterError> {
         let secret_key = SecretKey::generate();
         let endpoint = Endpoint::builder(presets::N0)
             .secret_key(secret_key)
             .bind()
-            .await?;
+            .await
+            .map_err(|source| NetworkAdapterError::Setup {
+                reason: "Unable to build iroh endpoint".to_string(),
+                source: Some(Box::new(source)),
+            })?;
 
         let peer_store = Arc::new(DashMap::new());
         let shared_core_tx = Arc::new(Mutex::new(core_tx));
@@ -138,7 +147,7 @@ impl IrohNetworkAdapter {
         send: SendStream,
         recv: RecvStream,
         own_agent_id: String,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), NetworkAdapterError> {
         let sender = PeerSender { addr, sender: send };
         let receiver = PeerReceiver { receiver: recv };
         let mut peer = IrohPeer { sender, receiver };
@@ -148,9 +157,15 @@ impl IrohNetworkAdapter {
             .send(&SetupMessage::Id {
                 agent_id: own_agent_id.clone(),
             })
-            .await?;
+            .await
+            .map_err(|e| NetworkAdapterError::SendFailed(Box::new(e)))?;
 
-        match peer.receiver.recv::<SetupMessage>().await? {
+        match peer
+            .receiver
+            .recv::<SetupMessage>()
+            .await
+            .map_err(|e| NetworkAdapterError::RecvFailed(Box::new(e)))?
+        {
             // Remote is peer
             Some(SetupMessage::Id { agent_id }) => {
                 self.peer_store.insert(agent_id, peer.sender);
@@ -172,7 +187,12 @@ impl IrohNetworkAdapter {
             }
 
             // Invalid protocol
-            Some(_) | None => bail!("Invalid initiation protocol!"),
+            Some(_) | None => {
+                return Err(NetworkAdapterError::Setup {
+                    reason: "invalid setup protocol".to_string(),
+                    source: None,
+                });
+            }
         }
 
         Ok(())
@@ -225,7 +245,7 @@ impl IrohNetworkAdapter {
         Ok(())
     }
 
-    async fn start_recv_loops(&mut self) -> anyhow::Result<()> {
+    async fn start_recv_loops(&mut self) -> Result<(), NetworkAdapterError> {
         while let Some((agent_id, mut peer)) = self.adapter_inbox.recv().await {
             self.peer_store.insert(agent_id.clone(), peer.sender);
             let core_tx = self.core_tx.lock().await.clone();
@@ -237,13 +257,21 @@ impl IrohNetworkAdapter {
                             let cmd = EventHandler::handle_wire_event(msg, agent_id.clone());
                             if let Err(e) = core_tx.send(cmd).await {
                                 error!("{e}");
-                                // TODO: Handle
+                                return Err(NetworkAdapterError::Transfer {
+                                    from: "network adapter".to_string(),
+                                    to: "core".to_string(),
+                                    source: Box::new(e),
+                                });
                             }
                         }
                         Ok(None) => break,
                         Err(e) => {
                             error!("receiving msg from peer failed: {e}");
-                            break;
+                            return Err(NetworkAdapterError::Transfer {
+                                from: "network adapter".to_string(),
+                                to: "core".to_string(),
+                                source: Box::new(e),
+                            });
                         }
                     };
                 }

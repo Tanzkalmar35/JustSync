@@ -3,7 +3,7 @@ use std::fmt;
 use tracing::debug;
 
 use crate::{
-    adapters::network::protocol::WireEvent,
+    adapters::network::WireEvent,
     internal::{core::NetworkToCoreMessage, lsp::Position, network::CoreToNetworkMessage},
 };
 

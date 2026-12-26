@@ -3,7 +3,37 @@ use std::{sync::Arc, time::Duration};
 use quinn::{ClientConfig, TransportConfig, VarInt, crypto::rustls::QuicClientConfig};
 use tokio::sync::mpsc;
 
-use crate::internal::{core::NetworkToCoreMessage, crypto::NoVerifier};
+use crate::{Error, internal::{core::NetworkToCoreMessage, crypto::NoVerifier}};
+
+#[derive(Debug, thiserror::Error)]
+pub enum NetworkAdapterError {
+    #[error("failed to start and setup network adapter: {}", reason)]
+    Setup {
+        reason: String,
+
+        #[source]
+        source: Option<Error>,
+    },
+
+    #[error("failed to transfer message from {from} to {to}")]
+    Transfer {
+        from: String,
+
+        to: String,
+
+        #[source]
+        source: Error,
+    },
+
+    #[error("receiving a message failed")]
+    RecvFailed(#[source] Error),
+
+    #[error("sending a message failed")]
+    SendFailed(#[source] Error),
+
+    #[error("failed to open connection to remote peer")]
+    OpenConnFailed(#[source] Error)
+}
 
 #[derive(Debug)]
 pub enum CoreToNetworkMessage {
@@ -30,14 +60,14 @@ pub trait NetworkAdapter: Send {
         agent_id: String,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
-    ) -> anyhow::Result<impl NetworkAdapter>;
+    ) -> Result<impl NetworkAdapter, NetworkAdapterError>;
 
     async fn start_peer(
         agent_id: String,
         host_endpoint: String,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
-    ) -> anyhow::Result<impl NetworkAdapter>;
+    ) -> Result<impl NetworkAdapter, NetworkAdapterError>;
 
     fn generate_invite(&self) -> impl SessionInvitation;
 

@@ -15,10 +15,7 @@ pub struct ClientContext {
 
 #[derive(Subcommand, Debug)]
 pub enum ClientMode {
-    Host {
-        #[arg(short = 'r', long = "relay")]
-        relay_ip: String,
-    },
+    Host {},
     Peer {
         #[arg(short = 'i', long = "invitation")]
         invitation: String,
