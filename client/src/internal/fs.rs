@@ -17,6 +17,10 @@ pub trait FsOps {
     /// # Arguments
     ///
     /// * `files` - The list of files to write to disk
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a file or parent directory cannot be written.
     fn write_project_files(&self, files: Vec<(String, String)>) -> anyhow::Result<()>;
 }
 
