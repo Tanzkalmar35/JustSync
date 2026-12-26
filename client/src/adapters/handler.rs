@@ -1,3 +1,5 @@
+use anyhow::Context;
+
 use crate::internal::core::NetworkToCoreMessage;
 use crate::internal::handler::{
     EditorAdapter, EditorCommand, handle_change_cmd, handle_close_cmd, handle_cursor_cmd,
@@ -8,7 +10,7 @@ use serde_json::json;
 use std::path::Path;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
-use tracing::{debug, error};
+use tracing::{debug, warn};
 
 #[must_use]
 pub struct StdioAdapter {
@@ -50,8 +52,12 @@ impl StdioAdapter {
     async fn write_rpc(&mut self, msg: &str) -> anyhow::Result<()> {
         self.stdout
             .write_all(format!("Content-Length: {}\r\n\r\n{}", msg.len(), msg).as_bytes())
-            .await?;
-        self.stdout.flush().await?;
+            .await
+            .context("failed to write LSP message to editor")?;
+        self.stdout
+            .flush()
+            .await
+            .context("failed to flush LSP message to editor")?;
         Ok(())
     }
 
@@ -101,30 +107,30 @@ impl StdioAdapter {
         Ok(())
     }
 
-    /// Asynchronously reads and processes an LSP (Language Server Protocol) message from the input stream.
+    /// Reads the next valid LSP header from the editor stream.
+    ///
+    /// Malformed JSON messages are logged and skipped without including the raw
+    /// message body, which may contain document contents or other sensitive data.
     ///
     /// # Returns
-    /// - `Ok(Some(LspHeader))` if a valid LSP header is successfully read and parsed.
-    /// - `Ok(None)` in the following cases:
-    ///    - There is no message to read (end of input).
-    ///    - The message fails to parse as an `LspHeader`, but the loop should continue.
-    /// - `Err(anyhow::Error)` if an I/O error or other unexpected error occurs while reading the message.
+    /// - `Ok(Some(LspHeader))` if a valid LSP header was read and parsed.
+    /// - `Ok(None)` when the editor closes the input stream.
+    /// - `Err(anyhow::Error)` if reading from the stream fails.
     ///
     /// # Errors
-    /// Returns an `Err(anyhow::Error)` if an asynchronous I/O operation or unexpected issue occurs during reading.
+    /// Returns an error if reading or framing the LSP message fails.
     async fn read_msg(&mut self) -> anyhow::Result<Option<LspHeader>> {
-        match lsp::read_message(&mut self.reader).await? {
-            Some(body) => {
-                match serde_json::from_str::<LspHeader>(&body) {
-                    Ok(header) => Ok(Some(header)),
-                    Err(e) => {
-                        tracing::error!("Failed to parse LspHeader: {} | Body: {}", e, body);
-                        // Don't crash the loop, just skip this message
-                        Ok(None)
-                    }
+        loop {
+            let Some(body) = lsp::read_message(&mut self.reader).await? else {
+                return Ok(None);
+            };
+
+            match serde_json::from_str::<LspHeader>(&body) {
+                Ok(header) => return Ok(Some(header)),
+                Err(error) => {
+                    warn!(%error, "[Handler] Failed to parse LSP message header; skipping message");
                 }
             }
-            None => Ok(None),
         }
     }
 
@@ -218,7 +224,10 @@ impl StdioAdapter {
                 }
                 let abs_uri = format!("file://{}", Path::new(&self.root_dir).join(&uri).display());
                 let mut changes = serde_json::Map::new();
-                changes.insert(abs_uri, serde_json::to_value(edits)?);
+                changes.insert(
+                    abs_uri,
+                    serde_json::to_value(edits).context("failed to serialize LSP edits")?,
+                );
 
                 let msg = json!({
                     "jsonrpc": "2.0",
@@ -280,29 +289,33 @@ impl StdioAdapter {
     /// * `$/justsync/cursor`
     /// * `"initialized"`
     /// * Any other method: Logs an error indicating the receipt of an unknown or unimplemented command.
-    async fn process_editor_message(&self, header: LspHeader) {
+    async fn process_editor_message(&self, header: LspHeader) -> anyhow::Result<()> {
         let Some(ref method) = header.method else {
             debug!("Received message with no method (likely a response)");
-            return;
+            return Ok(());
         };
 
-        match method.as_str() {
-            "textDocument/didOpen" => handle_open_cmd(header, &self.core_tx, &self.root_dir).await,
+        let method_name = method.clone();
+        match method_name.as_str() {
+            "textDocument/didOpen" => {
+                handle_open_cmd(header, &self.core_tx, &self.root_dir).await?;
+            }
             "textDocument/didChange" => {
-                handle_change_cmd(header, &self.core_tx, &self.root_dir).await;
+                handle_change_cmd(header, &self.core_tx, &self.root_dir).await?;
             }
             "textDocument/didClose" => {
-                handle_close_cmd(header, &self.core_tx, &self.root_dir).await;
+                handle_close_cmd(header, &self.core_tx, &self.root_dir).await?;
             }
-            "$/justsync/cursor" => handle_cursor_cmd(header, &self.core_tx, &self.root_dir).await,
+            "$/justsync/cursor" => {
+                handle_cursor_cmd(header, &self.core_tx, &self.root_dir).await?;
+            }
             "initialized" => debug!("Initialization with editor as lsp complete!"),
             _ => {
-                error!(
-                    "Editor handler received a command that's not implemented!: {}",
-                    method.as_str()
-                );
+                warn!(method = %method_name, "Editor handler received an unsupported command");
             }
         }
+
+        Ok(())
     }
 }
 
@@ -315,9 +328,9 @@ impl EditorAdapter for StdioAdapter {
     ///   from the core to be sent to the editor.
     ///
     /// # Errors
-    /// - Panics if `self.init()` fails during initialization of the editor adapter.
-    /// - Logs errors encountered during reading messages from the editor or sending commands to the editor,
-    ///   but does not propagate them further (terminates the loop instead).
+    /// Returns an error if LSP initialization fails, reading from the editor
+    /// fails, writing to the editor fails, or forwarding an event to the core
+    /// fails.
     ///
     /// # Usage Example
     /// ```ignore
@@ -325,42 +338,57 @@ impl EditorAdapter for StdioAdapter {
     /// use tokio::sync::mpsc;
     ///
     /// #[tokio::main]
-    /// async fn main() {
+    /// async fn main() -> anyhow::Result<()> {
     ///     let (core_tx, _) = mpsc::channel(100);
     ///     let (_, editor_rx) = mpsc::channel(100);
     ///
     ///     let mut handler = StdioAdapter::new(core_tx);
-    ///     handler.run(editor_rx).await;
+    ///     handler.run(editor_rx).await
     /// }
     /// ```
-    async fn run(&mut self, mut editor_rx: mpsc::Receiver<EditorCommand>) {
-        self.init().await.expect("Editor adapter init failed!");
+    async fn run(&mut self, mut editor_rx: mpsc::Receiver<EditorCommand>) -> anyhow::Result<()> {
+        self.init()
+            .await
+            .context("editor adapter initialization failed")?;
+
         loop {
             tokio::select! {
                 // INBOUND: Editor -> Handler -> Core
                 read_res = self.read_msg() => {
-                    match read_res {
-                        Ok(Some(header)) => {
-                            self.process_editor_message(header).await;
+                    match read_res.context("failed to read message from editor")? {
+                        Some(header) => {
+                            self.process_editor_message(header).await?;
                         }
-                        Ok(None) => {
-                            let _ = self.core_tx.send(NetworkToCoreMessage::Shutdown).await;
-                            break;
-                        }
-                        Err(e) => {
-                            error!("[Handler] An error occured while reading message from editor: {}", e);
-                            break;
+                        None => {
+                            if let Err(error) = self.core_tx.send(NetworkToCoreMessage::Shutdown).await {
+                                // INTENTIONAL: the core may already be shutting down when
+                                // the editor closes its input stream.
+                                warn!(%error, "failed to notify core about editor shutdown");
+                            }
+                            return Ok(());
                         }
                     }
                 }
 
                 // OUTBOUND: Core -> Handler -> Editor
                 Some(cmd) = editor_rx.recv() => {
-                    if let Err(e) = self.send_cmd(cmd).await {
-                        error!("[Handler] Failed to send message to editor: {}", e);
-                    }
+                    self.send_cmd(cmd).await.context("failed to send command to editor")?;
                 }
             }
         }
+    }
+
+    async fn show_error(&mut self, message: &str) -> anyhow::Result<()> {
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "method": "window/showMessage",
+            "params": {
+                "type": 1,
+                "message": message
+            }
+        });
+        self.write_rpc(&msg.to_string())
+            .await
+            .context("failed to send error notification to editor")
     }
 }

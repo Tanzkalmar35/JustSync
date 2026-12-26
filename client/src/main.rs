@@ -80,5 +80,7 @@ pub async fn main() {
 
     // Run editor adapter on main thread
     let mut adapter = StdioAdapter::new(core_tx);
-    adapter.run(editor_rx).await;
+    if let Err(error) = adapter.run(editor_rx).await {
+        error!(error = %format!("{error:#}"), "editor adapter failed");
+    }
 }
