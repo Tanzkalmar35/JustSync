@@ -1,5 +1,26 @@
 use std::path::Path;
 
+/// Errors returned when writing synchronized project files.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FileWriteError {
+    /// Creating a parent directory failed.
+    #[error("failed to create parent directory for {path}")]
+    CreateDir {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// Writing a file failed.
+    #[error("failed to write file {path}")]
+    Write {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
 pub trait FsOps {
     /// Scans a project directory for its content.
     ///
@@ -20,8 +41,8 @@ pub trait FsOps {
     ///
     /// # Errors
     ///
-    /// Returns an error if a file or parent directory cannot be written.
-    fn write_project_files(&self, files: Vec<(String, String)>) -> anyhow::Result<()>;
+    /// Returns a [`FileWriteError`] if a file or parent directory cannot be written.
+    fn write_project_files(&self, files: Vec<(String, String)>) -> Result<(), FileWriteError>;
 }
 
 /// Converts a given path to a valid path that is relative to the given root.

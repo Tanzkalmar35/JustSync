@@ -1,6 +1,6 @@
-use crate::internal::fs::FsOps;
+use crate::internal::fs::{FileWriteError, FsOps};
 use std::{fs, path::Path};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 pub struct FileSystem;
 
@@ -92,14 +92,14 @@ impl FsOps for FileSystem {
     }
 
     /// Writes a list of files (path -> content) to the disk to CWD.
-    fn write_project_files(&self, files: Vec<(String, String)>) -> anyhow::Result<()> {
+    fn write_project_files(&self, files: Vec<(String, String)>) -> Result<(), FileWriteError> {
         for (path_str, content) in files {
             if path_str.trim().is_empty() || path_str == "/" {
-                debug!("[Core] Ignoring empty file path");
+                debug!(path = %path_str, "[Core] Ignoring empty file path");
                 continue;
             }
 
-            info!("[Core] Found file: {}", path_str);
+            info!(path = %path_str, "[Core] Writing synchronized file");
 
             // Ensure we are writing relatively to CWD
             let path = Path::new(&path_str);
@@ -109,16 +109,24 @@ impl FsOps for FileSystem {
                 .components()
                 .any(|c| matches!(c, std::path::Component::ParentDir))
             {
-                debug!("[Core] Skipped unsafe path: {}", path_str);
+                warn!(path = %path_str, "[Core] Rejected unsafe file path");
                 continue;
             }
 
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent).map_err(|source| FileWriteError::CreateDir {
+                    path: path_str.clone(),
+                    source,
+                })?;
             }
 
-            fs::write(path, content)?;
-            info!("[Core] Wrote: {}", path_str);
+            fs::write(path, content).map_err(|source| FileWriteError::Write {
+                path: path_str.clone(),
+                source,
+            })?;
+            debug!(path = %path_str, "[Core] Wrote synchronized file");
         }
         Ok(())
     }

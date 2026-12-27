@@ -1,15 +1,26 @@
 use diamond_types::{
     LocalVersion, Time,
-    list::{ListCRDT, encoding::EncodeOptions},
+    list::{
+        ListCRDT,
+        encoding::{EncodeOptions, encode_tools::ParseError},
+    },
 };
 use ropey::Rope;
 use std::collections::{HashMap, HashSet};
-use tracing::error;
 
 use crate::internal::{
     diff,
     lsp::{Range, TextDocumentContentChangeEvent, TextEdit},
 };
+
+/// Errors returned while applying a remote CRDT patch.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum PatchApplyError {
+    /// The patch could not be decoded or merged into the local oplog.
+    #[error("failed to decode remote CRDT patch")]
+    Decode(#[source] ParseError),
+}
 
 #[must_use]
 pub struct Workspace {
@@ -166,30 +177,40 @@ impl Document {
     ///
     /// # Returns
     ///
-    /// * `Some(Vec<TextEdit>)` if the editor needs to be updated.
-    /// * `None` if not.
-    pub fn apply_remote_patch(&mut self, patch: &[u8]) -> Option<Vec<TextEdit>> {
+    /// * `Ok(Some(Vec<TextEdit>))` if the editor needs to be updated.
+    /// * `Ok(None)` if the patch was valid but produced no editor changes.
+    /// * `Err(PatchApplyError)` if the patch could not be decoded or merged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PatchApplyError::Decode`] if the remote patch is malformed or
+    /// incompatible with the local document history.
+    pub fn apply_remote_patch(
+        &mut self,
+        patch: &[u8],
+    ) -> Result<Option<Vec<TextEdit>>, PatchApplyError> {
         let old_shadow = self.content_shadow.clone();
 
-        match self.crdt.oplog.decode_and_add(patch) {
-            Ok(_) => {
-                self.crdt
-                    .branch
-                    .merge(&self.crdt.oplog, self.crdt.oplog.local_version_ref());
+        self.crdt
+            .oplog
+            .decode_and_add(patch)
+            .map_err(PatchApplyError::Decode)?;
 
-                let new_content = Rope::from_str(&self.crdt.branch.content().to_string());
-                self.content = new_content;
+        self.crdt
+            .branch
+            .merge(&self.crdt.oplog, self.crdt.oplog.local_version_ref());
 
-                let edits = diff::calculate_edits(&old_shadow, &self.content);
+        let new_content = Rope::from_str(&self.crdt.branch.content().to_string());
+        self.content = new_content;
 
-                self.last_version = self.crdt.oplog.local_version();
+        let edits = diff::calculate_edits(&old_shadow, &self.content);
 
-                if !edits.is_empty() { Some(edits) } else { None }
-            }
-            Err(e) => {
-                error!("[Core] Failed to merge: {:?}", e);
-                None
-            }
+        self.last_version = self.crdt.oplog.local_version();
+
+        if !edits.is_empty() {
+            Ok(Some(edits))
+        } else {
+            Ok(None)
         }
     }
 
@@ -307,7 +328,9 @@ mod tests {
             .crdt
             .oplog
             .encode(diamond_types::list::encoding::EncodeOptions::default());
-        remote.apply_remote_patch(&hydration_patch);
+        remote
+            .apply_remote_patch(&hydration_patch)
+            .expect("hydration patch must apply");
         remote.content_shadow = remote.content.clone();
 
         // Remote peer inserts " world"
@@ -333,6 +356,7 @@ mod tests {
             .encode(diamond_types::list::encoding::EncodeOptions::default());
         let edits = local
             .apply_remote_patch(&patch)
+            .expect("remote patch must apply")
             .expect("remote patch should produce edits");
         assert!(!edits.is_empty());
 
@@ -372,7 +396,9 @@ mod tests {
             .crdt
             .oplog
             .encode(diamond_types::list::encoding::EncodeOptions::default());
-        remote.apply_remote_patch(&hydration_patch);
+        remote
+            .apply_remote_patch(&hydration_patch)
+            .expect("hydration patch must apply");
         remote.content_shadow = remote.content.clone();
 
         // Remote peer inserts " remote"
@@ -395,7 +421,9 @@ mod tests {
             .crdt
             .oplog
             .encode(diamond_types::list::encoding::EncodeOptions::default());
-        local.apply_remote_patch(&patch);
+        local
+            .apply_remote_patch(&patch)
+            .expect("remote patch must apply");
 
         // Editor echoes the remote edit, then the user types " user"
         let mixed_changes = vec![
@@ -444,7 +472,8 @@ mod tests {
             .crdt
             .oplog
             .encode(diamond_types::list::encoding::EncodeOptions::default());
-        peer.apply_remote_patch(&hydration_patch);
+        peer.apply_remote_patch(&hydration_patch)
+            .expect("hydration patch must apply");
         peer.content_shadow = peer.content.clone();
 
         assert_eq!(peer.content.to_string(), "Hello");
@@ -485,8 +514,10 @@ mod tests {
         peer.last_version = peer.crdt.oplog.local_version();
 
         // Swap patches
-        host.apply_remote_patch(&patch_peer);
-        peer.apply_remote_patch(&patch_host);
+        host.apply_remote_patch(&patch_peer)
+            .expect("peer patch must apply to host");
+        peer.apply_remote_patch(&patch_host)
+            .expect("host patch must apply to peer");
 
         // They must converge
         assert_eq!(host.content.to_string(), peer.content.to_string());
@@ -505,14 +536,15 @@ mod tests {
         let mut new_ws = Workspace::new("peer".to_string());
         for (uri, patch) in snapshot {
             let doc = new_ws.get_or_create_empty(uri.as_str(), false);
-            doc.apply_remote_patch(&patch);
+            doc.apply_remote_patch(&patch)
+                .expect("snapshot patch must apply");
         }
 
         assert_eq!(
             new_ws
                 .documents
                 .get("file1.txt")
-                .unwrap()
+                .expect("file1 must exist")
                 .content
                 .to_string(),
             "content1"
@@ -521,7 +553,7 @@ mod tests {
             new_ws
                 .documents
                 .get("file2.txt")
-                .unwrap()
+                .expect("file2 must exist")
                 .content
                 .to_string(),
             "content2"
@@ -554,7 +586,9 @@ mod tests {
             .crdt
             .oplog
             .encode(diamond_types::list::encoding::EncodeOptions::default());
-        peer_b.apply_remote_patch(&patch1);
+        peer_b
+            .apply_remote_patch(&patch1)
+            .expect("initial patch must apply");
         peer_b.content_shadow = peer_b.content.clone();
 
         // 2. Concurrent edits: A deletes "quick", B inserts "lazy " before "fox"
@@ -595,8 +629,12 @@ mod tests {
         peer_b.last_version = peer_b.crdt.oplog.local_version();
 
         // 3. Swap patches
-        peer_a.apply_remote_patch(&patch_b);
-        peer_b.apply_remote_patch(&patch_a);
+        peer_a
+            .apply_remote_patch(&patch_b)
+            .expect("peer B patch must apply to A");
+        peer_b
+            .apply_remote_patch(&patch_a)
+            .expect("peer A patch must apply to B");
 
         // 4. Verify convergence
         assert_eq!(peer_a.content.to_string(), peer_b.content.to_string());
