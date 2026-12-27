@@ -118,6 +118,11 @@ pub enum NetworkAdapterError {
     #[error("core-to-network channel closed unexpectedly")]
     NetworkChannelClosed,
 
+    /// The incoming peer channel was closed unexpectedly.
+    #[error("incoming peer channel closed unexpectedly")]
+    IncomingChannelClosed,
+
+    /// A spawned peer receive task terminated unexpectedly.
     #[error("peer receive task failed")]
     PeerTask(#[source] tokio::task::JoinError),
 
@@ -197,7 +202,9 @@ pub trait NetworkAdapter: Send {
         agent_id: String,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
-    ) -> Result<impl NetworkAdapter, NetworkAdapterError>;
+    ) -> Result<Self, NetworkAdapterError>
+    where
+        Self: Sized;
 
     /// Starts the adapter in peer mode and connects to the host described by
     /// `invitation`.
@@ -218,10 +225,20 @@ pub trait NetworkAdapter: Send {
         invitation: String,
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
-    ) -> Result<impl NetworkAdapter, NetworkAdapterError>;
+    ) -> Result<Self, NetworkAdapterError>
+    where
+        Self: Sized;
 
     /// Creates a new invitation for this session.
     fn generate_invite(&self) -> impl SessionInvitation;
+
+    /// Runs the adapter's event loops until a fatal error occurs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a transport, protocol, task, or channel failure
+    /// prevents the adapter from continuing to operate.
+    async fn run(&mut self) -> Result<(), NetworkAdapterError>;
 
     /// Shuts the network adapter down.
     ///

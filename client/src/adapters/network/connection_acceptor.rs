@@ -1,21 +1,63 @@
-use std::{io::Error, sync::Arc};
+use std::sync::Arc;
 
-use anyhow::anyhow;
 use dashmap::DashMap;
 use iroh::{Endpoint, EndpointAddr, protocol::AcceptError};
 use tokio::sync::{Mutex, mpsc};
+use tracing::{info, warn};
 
 use crate::{
     adapters::network::{
         SetupMessage,
         peer::{IrohPeer, PeerReceiver, PeerSender},
     },
-    internal::{core::NetworkToCoreMessage, network::CoreToNetworkMessage},
+    internal::{
+        core::NetworkToCoreMessage,
+        network::{CoreToNetworkMessage, RecvError, SendError},
+    },
 };
 
-#[must_use]
-fn err_accept(msg: &str) -> AcceptError {
-    AcceptError::from_err(Error::other(msg))
+#[derive(Debug, thiserror::Error)]
+enum ConnectionAcceptorError {
+    #[error("failed to accept bidirectional stream from {peer}")]
+    AcceptStream {
+        peer: String,
+        #[source]
+        source: iroh::endpoint::ConnectionError,
+    },
+
+    #[error("failed to obtain remote endpoint information for {peer}")]
+    RemoteInfo { peer: String },
+
+    #[error("failed to receive setup message from {peer}")]
+    Recv {
+        peer: String,
+        #[source]
+        source: RecvError,
+    },
+
+    #[error("failed to send setup message to {peer}")]
+    Send {
+        peer: String,
+        #[source]
+        source: SendError,
+    },
+
+    #[error("protocol violation: {reason}")]
+    Protocol { reason: String },
+
+    #[error("failed to deliver event to core")]
+    CoreChannelClosed(#[from] mpsc::error::SendError<NetworkToCoreMessage>),
+
+    #[error("core-to-network channel closed unexpectedly")]
+    NetworkChannelClosed,
+
+    #[error("failed to publish new peer to network adapter")]
+    InboxClosed,
+}
+
+fn into_accept_error(error: ConnectionAcceptorError) -> AcceptError {
+    warn!(error = ?error, "rejecting incoming connection");
+    AcceptError::from_err(error)
 }
 
 #[derive(Debug)]
@@ -32,11 +74,12 @@ pub(super) struct IrohConnectionAcceptor {
 }
 
 impl iroh::protocol::ProtocolHandler for IrohConnectionAcceptor {
-    /// Accepts a new connection.
+    /// Accepts a new connection and runs the setup handshake.
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// Nothing, if successful, an `iroh::protocol::AcceptError` if not.
+    /// Returns an [`AcceptError`] wrapping the underlying setup, transport, or
+    /// protocol failure if the connection cannot be established.
     async fn accept(
         &self,
         connection: iroh::endpoint::Connection,
@@ -44,25 +87,30 @@ impl iroh::protocol::ProtocolHandler for IrohConnectionAcceptor {
         let mut peer = self
             .build_peer(connection)
             .await
-            .map_err(|e| err_accept(&e.to_string()))?;
+            .map_err(into_accept_error)?;
+        let peer_label = peer.sender.addr.id.to_string();
 
-        // TODO: Possibly freeze session for this time?
-
-        // Expect the new peer to immediatly send their identification including agent_id
-        match peer
+        // Expect the new peer to immediately send their identification including agent_id
+        let setup_message = peer
             .receiver
-            .recv()
+            .recv::<SetupMessage>()
             .await
-            .map_err(|e| err_accept(&e.to_string()))?
-        {
+            .map_err(|source| {
+                into_accept_error(ConnectionAcceptorError::Recv {
+                    peer: peer_label,
+                    source,
+                })
+            })?;
+
+        match setup_message {
             Some(SetupMessage::Id { agent_id }) => self
                 .init_peer(peer, agent_id)
                 .await
-                .map_err(|e| err_accept(&e.to_string()))?,
-            _ => return Err(err_accept("Failed to follow init protocol for new peer")),
+                .map_err(into_accept_error),
+            _ => Err(into_accept_error(ConnectionAcceptorError::Protocol {
+                reason: "expected Id message during connection setup".to_string(),
+            })),
         }
-
-        Ok(())
     }
 }
 
@@ -88,59 +136,60 @@ impl IrohConnectionAcceptor {
     }
 
     /// Constructs a new peer object from an iroh connection.
-    ///
-    /// # Returns
-    ///
-    /// The new peer if successful, error if not.
-    async fn build_peer(&self, conn: iroh::endpoint::Connection) -> anyhow::Result<IrohPeer> {
-        let endpoint_id = conn.remote_id();
-        println!("Incoming connection from {endpoint_id}");
-
-        let (send, recv) = conn.accept_bi().await?;
-
+    async fn build_peer(
+        &self,
+        conn: iroh::endpoint::Connection,
+    ) -> Result<IrohPeer, ConnectionAcceptorError> {
         let remote_id = conn.remote_id();
+        let peer_label = remote_id.to_string();
+        info!(peer = %peer_label, "incoming connection accepted");
+
+        let (send, recv) =
+            conn.accept_bi()
+                .await
+                .map_err(|source| ConnectionAcceptorError::AcceptStream {
+                    peer: peer_label.clone(),
+                    source,
+                })?;
+
         if let Some(info) = self.endpoint.remote_info(remote_id).await {
             let addr =
                 EndpointAddr::from_parts(info.id(), info.into_addrs().map(|addr| addr.into_addr()));
 
             let sender = PeerSender { addr, sender: send };
             let receiver = PeerReceiver { receiver: recv };
-            let peer = IrohPeer { sender, receiver };
-
-            Ok(peer)
+            Ok(IrohPeer { sender, receiver })
         } else {
-            Err(anyhow!("Failed to obtain remote information of new peer"))
+            Err(ConnectionAcceptorError::RemoteInfo { peer: peer_label })
         }
     }
 
     /// Starts the initialization protocol for a new peer, by deciding which protocol to follow,
     /// depending on whether the local peer is the hosting peer.
-    ///
-    /// # Arguments
-    ///
-    /// * `peer` - The new peer that attempts connection
-    /// * `agent_id` - The own agent_id used for identifying self on the remote.
-    async fn init_peer(&self, peer: IrohPeer, agent_id: String) -> anyhow::Result<()> {
+    async fn init_peer(
+        &self,
+        peer: IrohPeer,
+        agent_id: String,
+    ) -> Result<(), ConnectionAcceptorError> {
         if self.is_host {
-            self.init_peer_as_host(peer, agent_id).await?;
+            self.init_peer_as_host(peer, agent_id).await
         } else {
-            self.init_peer_default(peer, agent_id).await?;
-        };
-
-        Ok(())
+            self.init_peer_default(peer, agent_id).await
+        }
     }
 
     /// Runs the initialization protocol for a new peer from the perspective of the session host.
     ///
     /// This involves sending the full current application state over the wire, as well as session
     /// information regarding all other peers and own identification to enable the new peer to set
-    /// up the full-mesh connections
-    ///
-    /// # Arguments
-    ///
-    /// * `peer` - The new peer that attempts connection
-    /// * `agent_id` - The own agent_id used for identifying self on the remote.
-    async fn init_peer_as_host(&self, mut peer: IrohPeer, agent_id: String) -> anyhow::Result<()> {
+    /// up the full-mesh connections.
+    async fn init_peer_as_host(
+        &self,
+        mut peer: IrohPeer,
+        agent_id: String,
+    ) -> Result<(), ConnectionAcceptorError> {
+        let peer_label = peer.sender.addr.id.to_string();
+
         // Provide all necessary session information to new peer
         peer.sender
             .send(&SetupMessage::SessionInformation {
@@ -152,7 +201,10 @@ impl IrohConnectionAcceptor {
                     .collect(),
             })
             .await
-            .map_err(|e| err_accept(&e.to_string()))?;
+            .map_err(|source| ConnectionAcceptorError::Send {
+                peer: peer_label.clone(),
+                source,
+            })?;
 
         // Send full application state
         self.core_tx
@@ -161,32 +213,61 @@ impl IrohConnectionAcceptor {
             .send(NetworkToCoreMessage::PeerRequestedSync {})
             .await?;
 
-        if let Some(CoreToNetworkMessage::SendFullSyncResponse { files }) =
-            self.net_rx.lock().await.recv().await
-        {
-            peer.sender.send(&SetupMessage::FullSync { files }).await?;
+        let response = {
+            let mut net_rx = self.net_rx.lock().await;
+            net_rx.recv().await
+        };
+
+        match response {
+            Some(CoreToNetworkMessage::SendFullSyncResponse { files }) => {
+                peer.sender
+                    .send(&SetupMessage::FullSync { files })
+                    .await
+                    .map_err(|source| ConnectionAcceptorError::Send {
+                        peer: peer_label,
+                        source,
+                    })?;
+            }
+            Some(_) => {
+                return Err(ConnectionAcceptorError::Protocol {
+                    reason: "expected SendFullSyncResponse from core".to_string(),
+                });
+            }
+            None => return Err(ConnectionAcceptorError::NetworkChannelClosed),
         }
 
-        self.adapter_inbox.send((agent_id, peer)).await?;
+        self.adapter_inbox
+            .send((agent_id, peer))
+            .await
+            .map_err(|_| ConnectionAcceptorError::InboxClosed)?;
 
         Ok(())
     }
 
-    /// Runs the initialization protocol for a new peer from the perspective of the session host.
+    /// Runs the initialization protocol for a new peer from the perspective of a non-host peer.
     ///
     /// For a normal peer, this is just a basic identity message sent back to the new peer.
-    ///
-    /// # Arguments
-    ///
-    /// * `peer` - The new peer that attempts connection
-    /// * `agent_id` - The own agent_id used for identifying self on the remote.
-    async fn init_peer_default(&self, mut peer: IrohPeer, agent_id: String) -> anyhow::Result<()> {
+    async fn init_peer_default(
+        &self,
+        mut peer: IrohPeer,
+        agent_id: String,
+    ) -> Result<(), ConnectionAcceptorError> {
+        let peer_label = peer.sender.addr.id.to_string();
+
         peer.sender
             .send(&SetupMessage::Id {
                 agent_id: agent_id.clone(),
             })
-            .await?;
-        self.adapter_inbox.send((agent_id, peer)).await?;
+            .await
+            .map_err(|source| ConnectionAcceptorError::Send {
+                peer: peer_label,
+                source,
+            })?;
+
+        self.adapter_inbox
+            .send((agent_id, peer))
+            .await
+            .map_err(|_| ConnectionAcceptorError::InboxClosed)?;
 
         Ok(())
     }
