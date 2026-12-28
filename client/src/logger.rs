@@ -1,9 +1,24 @@
 use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::{EnvFilter, fmt, prelude::*};
+use tracing_subscriber::{EnvFilter, fmt, prelude::*, util::TryInitError};
+
+/// Errors returned while initializing logging.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum LoggingError {
+    /// Installing the global tracing subscriber failed.
+    #[error("failed to install global tracing subscriber")]
+    Install(#[from] TryInitError),
+}
 
 /// Initializes the tracing subscriber.
-/// Returns a `WorkerGuard` that MUST be kept alive in `main()` to ensure logs are flushed.
-pub fn init(suffix: &str) -> WorkerGuard {
+///
+/// Returns a [`WorkerGuard`] that MUST be kept alive in `main()` to ensure logs are flushed.
+///
+/// # Errors
+///
+/// Returns [`LoggingError::Install`] if the global tracing subscriber cannot be
+/// installed.
+pub fn init(suffix: &str) -> Result<WorkerGuard, LoggingError> {
     let file_appender = tracing_appender::rolling::never("/tmp", format!("just_sync-{suffix}.log"));
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
 
@@ -16,8 +31,8 @@ pub fn init(suffix: &str) -> WorkerGuard {
                 .with_target(true)
                 .with_thread_ids(true),
         )
-        .init();
+        .try_init()?;
 
-    tracing::info!("--- JustSync Tracing Started ({}) ---", suffix);
-    guard
+    tracing::info!(%suffix, "JustSync tracing started");
+    Ok(guard)
 }
