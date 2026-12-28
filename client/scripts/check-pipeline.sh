@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 #
+# !!! AI GENERATED !!!
+#
 # Local mirror of .github/workflows/crates-code-quality.yml
 #
 # Runs the same steps, in the same order, with the same flags as CI. If this

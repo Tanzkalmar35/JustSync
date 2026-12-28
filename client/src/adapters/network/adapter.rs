@@ -8,7 +8,7 @@ use iroh::{
 };
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinSet;
-use tracing::{debug, warn, error};
+use tracing::{debug, warn};
 
 use crate::{
     adapters::network::{
@@ -51,9 +51,9 @@ impl NetworkAdapter for IrohNetworkAdapter {
         core_tx: mpsc::Sender<NetworkToCoreMessage>,
         net_rx: mpsc::Receiver<CoreToNetworkMessage>,
     ) -> Result<Self, NetworkAdapterError> {
-        let adapter = Self::setup(agent_id.clone(), false, core_tx, net_rx).await?;
         let invitation = IrohSessionInvitation::parse(&invitation_str)?;
         let host_peer = invitation.host_endpoint.id.to_string();
+        let adapter = Self::setup(agent_id.clone(), false, core_tx, net_rx).await?;
 
         // Initiate connection to host & complete setup procedure
         let conn = adapter

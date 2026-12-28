@@ -60,7 +60,6 @@ pub enum RecvError {
 
     #[error("message length {size} exceeds maximum allowed size of {max} bytes")]
     TooLarge { size: usize, max: usize },
-
     #[error("failed to read message payload of {length} bytes")]
     ReadPayload {
         length: usize,
@@ -118,11 +117,9 @@ pub enum NetworkAdapterError {
     #[error("core-to-network channel closed unexpectedly")]
     NetworkChannelClosed,
 
-    /// The incoming peer channel was closed unexpectedly.
     #[error("incoming peer channel closed unexpectedly")]
     IncomingChannelClosed,
 
-    /// A spawned peer receive task terminated unexpectedly.
     #[error("peer receive task failed")]
     PeerTask(#[source] tokio::task::JoinError),
 
