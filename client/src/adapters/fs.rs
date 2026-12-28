@@ -41,39 +41,59 @@ impl FileSystem {
     /// }
     /// ```
     fn visit(dir: &Path, root: &Path, results: &mut Vec<(String, String)>) {
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let is_dir = path.is_dir();
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                debug!(path = %dir.display(), %error, "[Core] Skipping unreadable directory");
+                return;
+            }
+        };
 
-                let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-
-                if file_name.starts_with('.')
-                    || file_name.starts_with("oil://")
-                    || file_name == "target"
-                    || file_name == "node_modules"
-                    || file_name == "dist"
-                    || file_name == "_build"
-                {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    debug!(path = %dir.display(), %error, "[Core] Skipping unreadable directory entry");
                     continue;
                 }
+            };
 
-                if is_dir {
-                    Self::visit(&path, root, results);
-                } else if let Ok(content) = fs::read_to_string(&path) {
-                    let relative_path_cow = path
-                        .strip_prefix(root)
-                        .unwrap_or(&path) // Fallback to original path if strip fails
-                        .to_string_lossy();
+            let path = entry.path();
+            let is_dir = path.is_dir();
 
-                    let relative_path = relative_path_cow.into_owned();
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
 
-                    let uri = relative_path.replace('\\', "/");
+            if file_name.starts_with('.')
+                || file_name.starts_with("oil://")
+                || file_name == "target"
+                || file_name == "node_modules"
+                || file_name == "dist"
+                || file_name == "_build"
+            {
+                continue;
+            }
 
-                    info!("[Core] Found file {}", &uri);
-                    results.push((uri, content));
+            if is_dir {
+                Self::visit(&path, root, results);
+            } else {
+                match fs::read_to_string(&path) {
+                    Ok(content) => {
+                        let relative_path_cow = path
+                            .strip_prefix(root)
+                            .unwrap_or(&path)
+                            .to_string_lossy();
+
+                        let relative_path = relative_path_cow.into_owned();
+                        let uri = relative_path.replace('\\', "/");
+
+                        info!(uri = %uri, "[Core] Found file");
+                        results.push((uri, content));
+                    }
+                    Err(error) => {
+                        debug!(path = %path.display(), %error, "[Core] Skipping unreadable file");
+                    }
                 }
             }
         }

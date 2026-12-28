@@ -14,7 +14,7 @@
 
 ### 2) Formatting and Linting
 
-- Formatter: `rustfmt` via `cargo fmt --all -- --check` (no custom `rustfmt.toml` found; default style). Note: current working tree fails formatting in `client/src/adapters/network/connection_acceptor.rs` and `client/src/main.rs` (verified by running `cargo fmt --all -- --check`).
+- Formatter: `rustfmt` via `cargo fmt --all -- --check` (no custom `rustfmt.toml` found; default style).
 - Linter: `cargo clippy --all-targets --all-features -- -D warnings` in CI; `qodana.yml` uses `jetbrains/qodana-jvm-community:2024.3` with `qodana.recommended` profile for JetBrains plugin.
 - Most relevant enforced rules: default rustfmt formatting; clippy warnings are errors in CI; Rust edition 2024; TS `strict: true` (`extensions/vscode/tsconfig.json`); Kotlin JVM toolchain 21 and `kotlin.stdlib.default.dependency = false` (`extensions/jetbrains/build.gradle.kts`, `gradle.properties`).
 - Run commands:
@@ -33,12 +33,14 @@
 ### 4) Error and Logging Conventions
 
 - Error strategy by layer:
-  - Internal logic (`state.rs`, `core.rs`) tends to swallow/log recoverable errors (`error!`, `debug!`) and return `bool`/`Option`/`Vec` (`apply_local_changes -> bool`, `apply_remote_patch -> Option<Vec<TextEdit>>`); `core.rs` ignores channel send errors with `let _ = ...`.
-  - Adapters return `anyhow::Result<...>` and use `?`/`context(...)` (e.g., `peer.rs`, `handler.rs`, `adapter.rs`); async traits use `anyhow::Result` (`NetworkAdapter`, `EditorAdapter`).
-  - Protocol deserialization uses `postcard` with explicit length validation in `peer.rs` (`bail!` on zero length) but `IrohSessionInvitation::parse` uses `.unwrap()` (`client/src/adapters/network/protocol.rs`).
-  - Handler entrypoints log errors with `tracing::error!` and continue/break loops (`client/src/adapters/handler.rs`).
-- Logging style and required context fields: `tracing` macros; messages commonly bracket the subsystem, e.g. `[Core] ...`, `[Handler] ...`, `[Net] ...` (`client/src/internal/core.rs`, `client/src/adapters/handler.rs`, `client/src/adapters/network/event_handler.rs`). Subscriber config: `EnvFilter::from_default_env().add_directive(Level::DEBUG)`, file writer to `/tmp/just_sync-{suffix}.log`, ANSI off, targets and thread IDs on (`client/src/logger.rs`). One stray `println!` in `connection_acceptor.rs` (`Incoming connection from ...`) and extensive `println!` debug logs in JetBrains plugin.
-- Sensitive-data redaction rules: none implemented; error logs may include parse errors and message body in `read_msg` (`client/src/adapters/handler.rs`), file URIs and paths (`core.rs`, `adapters/fs.rs`). Invitation secret is not logged in current code. `[TODO]` whether redaction is required.
+  - **Typed domain errors (`thiserror`):** protocol, network, invitation, core, CRDT-patch, and filesystem failures use typed enums so callers and logs keep structure and source chains: `InvitationError`, `SendError`, `RecvError`, `NetworkAdapterError`, `NetworkConfigError` (`client/src/internal/network.rs`), `ConnectionAcceptorError` (private, `connection_acceptor.rs`), `CoreError` (`internal/core.rs`), `PatchApplyError` (`internal/state.rs`), `FileWriteError` (`internal/fs.rs`), and `LoggingError` (`logger.rs`). Errors are `#[non_exhaustive]` where exposed publicly and preserve causes via `#[source]`/`#[from]`.
+  - **Application/UI orchestration (`anyhow`):** `main.rs`, `app.rs`, `adapters/handler.rs`, `internal/handler.rs`, and `internal/lsp.rs` return `anyhow::Result` with `.context()`/`.with_context()` to add human-readable context while preserving the cause chain. `main` logs fatal errors once with `{error:#}`, prints an actionable `JustSync error: ...` line to stderr, and returns `ExitCode::FAILURE` (non-zero).
+  - **Untrusted input and protocol validation:** invitations are hex-encoded postcard payloads parsed with strict hex/trailing-data checks; wire frames enforce a 64 MiB cap in both directions and distinguish clean EOF from truncated headers; LSP bodies and header lines are capped before allocation. Parse/size failures return typed errors instead of panicking.
+  - **No panics on runtime paths:** `.unwrap()`, `.expect()`, `panic!()`, and `unreachable!()` are forbidden in non-test production code; tests may use `.expect("reason")`. `main` also avoids clock/time `unwrap`s.
+  - **Recoverable vs fatal failures:** malformed editor notifications and invalid remote CRDT patches are logged with structured context (`warn!`) and ignored without killing the session. Fatal startup/runtime failures (malformed invitation, connection/handshake failure, task panics, closed core/network/editor channels, full-sync write failure, timeout during shutdown) terminate cleanly with a non-zero exit after notifying the editor via `window/showMessage` where possible.
+  - **Supervision and shutdown:** `app::run` (`client/src/app.rs`) spawns the core, network adapter, and editor adapter and selects over them. Task death/panics are converted into errors and propagated to `main`; remaining components receive shutdown signals and are joined with a 5-second timeout. Network peer receive tasks are tracked in a `JoinSet`: per-peer errors drop only that peer, while fatal channel/task failures end `NetworkAdapter::run` and bubble up. Unsupported legacy CLI options (e.g. `--relay`) return explicit "not supported" errors.
+- Logging style and required context fields: use `tracing` macros with structured fields (`peer`, `uri`, `path`, `name`, `error`, `file_count`) and `%`/`?` sigils for Display/Debug; subsystem bracket prefixes (`[Core] ...`, `[Handler] ...`) remain in human-readable messages. No `println!` in runtime code; `eprintln!` is reserved for `main`'s startup/fatal diagnostics. Subscriber config: `EnvFilter::from_default_env().add_directive(Level::DEBUG)`, file writer to `/tmp/just_sync-{suffix}.log`, ANSI off, targets and thread IDs on, initialized fallibly via `try_init` (`client/src/logger.rs`).
+- Sensitive-data redaction rules: never log raw invitation strings or secrets, file contents, or raw LSP message bodies. LSP parse errors log only the error; invitation errors report the structural failure (`hex`/postcard) without echoing the input. Log error chains with full causes (`{error:#}` or `?error`) at the single handling boundary to avoid duplicate error logs.
 
 ### 5) Testing Conventions
 
@@ -59,9 +61,9 @@
 - `client/src/internal/core.rs`
 - `client/src/adapters/handler.rs`
 - `client/src/adapters/network/peer.rs`
-- `client/src/adapters/network/protocol.rs`
+- `client/src/adapters/network/mod.rs`
 - `client/src/logger.rs`
 - `extensions/neovim/lua/justsync/rpc.lua`
 - `extensions/vscode/src/extension.ts`
 - `extensions/jetbrains/src/main/kotlin/com/github/tanzkalmar35/justsyncjetbrains/services/JustSyncService.kt`
-- Terminal output: `cd client && cargo fmt --all -- --check` (reports diffs in `connection_acceptor.rs`, `main.rs`)
+- Terminal output: `cd client && cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`

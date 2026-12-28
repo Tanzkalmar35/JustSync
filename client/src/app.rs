@@ -213,17 +213,6 @@ async fn join_task(
     }
 }
 
-/// Combines the results of all given tasks to provide one
-///
-/// # Arguments
-///
-/// * `editor_error` - description
-/// * `network_error` - description
-/// * `core_error` - description
-///
-/// # Returns
-///
-/// description
 fn combine_results(
     editor_error: Option<anyhow::Error>,
     network_error: Option<anyhow::Error>,
@@ -241,12 +230,6 @@ fn combine_results(
     Ok(())
 }
 
-/// Notifies the user's editor of a given message.
-///
-/// # Arguments
-///
-/// * `editor` - The editor to notify.
-/// * `message` - The message to display in the editor.
 async fn notify_editor(editor: &mut StdioAdapter, message: &str) {
     if let Err(error) = editor.show_error(message).await {
         warn!(
