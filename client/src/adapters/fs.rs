@@ -80,10 +80,8 @@ impl FileSystem {
             } else {
                 match fs::read_to_string(&path) {
                     Ok(content) => {
-                        let relative_path_cow = path
-                            .strip_prefix(root)
-                            .unwrap_or(&path)
-                            .to_string_lossy();
+                        let relative_path_cow =
+                            path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
 
                         let relative_path = relative_path_cow.into_owned();
                         let uri = relative_path.replace('\\', "/");
