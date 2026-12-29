@@ -166,8 +166,8 @@ impl StdioAdapter {
     /// ```
     ///
     /// ```ignore
-    /// let command = EditorCommand::SessionCreated {
-    ///     name: "new_session".into(),
+    /// let command = EditorCommand::InvitationGenerated {
+    ///     invitation: "some_invitation".to_string(),
     /// };
     /// editor.send_cmd(command).await?;
     /// ```
@@ -257,12 +257,12 @@ impl StdioAdapter {
                 });
                 self.write_rpc(&msg.to_string()).await?;
             }
-            EditorCommand::SessionCreated { name } => {
+            EditorCommand::InvitationGenerated { invitation } => {
                 let msg = json!({
                     "jsonrpc": "2.0",
-                    "method": "$/justsync/sessionCreated",
+                    "method": "$/justsync/invitationGenerated",
                     "params": {
-                        "name": name
+                        "invitation": invitation
                     }
                 });
                 self.write_rpc(&msg.to_string()).await?;

@@ -227,7 +227,11 @@ pub trait NetworkAdapter: Send {
         Self: Sized;
 
     /// Creates a new invitation for this session.
-    fn generate_invite(&self) -> impl SessionInvitation;
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if serializing the generated invitation into a String fails.
+    fn generate_new_invitation(&mut self) -> Result<String, InvitationError>;
 
     /// Runs the adapter's event loops until a fatal error occurs.
     ///

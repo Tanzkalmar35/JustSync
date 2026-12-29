@@ -16,21 +16,20 @@ use crate::internal::state::Workspace;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CoreError {
-    /// All senders to the core event channel were dropped.
     #[error("core event channel closed unexpectedly")]
     EventChannelClosed,
 
-    /// Delivering a message to the network adapter failed.
     #[error("failed to send message to network adapter")]
     NetworkChannelClosed(#[source] mpsc::error::SendError<CoreToNetworkMessage>),
 
-    /// Delivering a command to the editor adapter failed.
     #[error("failed to send command to editor")]
     EditorChannelClosed(#[source] mpsc::error::SendError<EditorCommand>),
 
-    /// Writing synchronized files received during full sync failed.
     #[error("failed to write synchronized files to disk")]
     FullSyncWrite(#[source] FileWriteError),
+
+    #[error("received unknown event, unable to handle")]
+    Unknown,
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +49,12 @@ pub enum NetworkToCoreMessage {
     /// Only for initial scan
     LoadFromDisk { uri: String, content: String },
 
+    /// Peer requests full state from hosting peer
+    PeerRequestedSync,
+
+    /// Response to PeerRequestedSync containing the state
+    RemoteFullSync { files: Vec<(String, Vec<u8>)> },
+
     /// The user opened a file
     ClientDidOpen { uri: String, content: String },
 
@@ -66,17 +71,11 @@ pub enum NetworkToCoreMessage {
         position: Position,
     },
 
+    /// Notify the core that a new invitation was generated
+    InvitationGenerated { invitation: String },
+
     /// We should stop the daemon
     Shutdown,
-
-    /// Peer requests full state from hosting peer
-    PeerRequestedSync,
-
-    /// Response to PeerRequestedSync containing the state
-    RemoteFullSync { files: Vec<(String, Vec<u8>)> },
-
-    /// The session was successfully registered on the relay
-    SessionRegistered { name: String },
 }
 
 #[must_use]
@@ -141,107 +140,8 @@ impl Core {
                     };
 
                     match event {
-                        NetworkToCoreMessage::Ignoring => {
-                            debug!("[Core] Ignoring event");
-                        },
-                        NetworkToCoreMessage::LocalChange { uri, changes } => {
-                            debug!("[Core] Handling local change");
-                            self.handle_local_change(uri, changes, is_host).await?;
-                        }
-                        NetworkToCoreMessage::RemotePatch { uri, patch } => {
-                            debug!("[Core] Handling remote change");
-                            self.handle_remote_patch(uri, &patch, is_host);
-                        }
-                        NetworkToCoreMessage::LoadFromDisk { uri, content } => {
-                            debug!("[Core] Loading workspace from disk");
-                            self.workspace.get_or_create(uri.as_str(), content.as_str(), is_host);
-                        }
-                        NetworkToCoreMessage::ClientDidOpen { uri, content } => {
-                            debug!("[Core] Handling open file event");
-                            let doc = self.workspace.get_or_create(uri.as_str(), content.as_str(), is_host);
-                            doc.content_shadow = Rope::from_str(&content);
-                            self.workspace.mark_open(uri.clone());
-                        }
-                        NetworkToCoreMessage::ClientDidClose { uri } => {
-                            debug!("[Core] Handling close file event");
-                            self.workspace.mark_closed(&uri);
-                        }
-                        NetworkToCoreMessage::LocalCursorChange { uri, position } => {
-                            debug!("[Core] Handling local cursor change event");
-                            self.network_tx
-                                .send(CoreToNetworkMessage::BroadcastCursor {
-                                    uri,
-                                    position: (position.line, position.character),
-                                })
-                                .await
-                                .map_err(CoreError::NetworkChannelClosed)?;
-                        }
-                        NetworkToCoreMessage::RemoteCursorChange { agent_id, uri, position } => {
-                            debug!("[Core] Handling remote cursor change event");
-                            self.editor_tx
-                                .send(EditorCommand::RemoteCursor { agent_id, uri, position })
-                                .await
-                                .map_err(CoreError::EditorChannelClosed)?;
-                        }
-                        NetworkToCoreMessage::PeerRequestedSync => {
-                            debug!("[Core] Handling incoming full sync request");
-                            let snapshot = self
-                                .workspace
-                                .get_snapshot()
-                                .into_iter()
-                                .filter(|(uri, _)| !uri.is_empty() && uri != "/")
-                                .collect();
-
-                            self.network_tx
-                                .send(CoreToNetworkMessage::SendFullSyncResponse { files: snapshot })
-                                .await
-                                .map_err(CoreError::NetworkChannelClosed)?;
-                        }
-                        NetworkToCoreMessage::RemoteFullSync { files } => {
-                            debug!("[Core] Handling incoming full sync");
-
-                            let mut files_to_write = Vec::new();
-                            for (uri, patch) in files {
-                                // Check if we are actually tracking this file (User has it open)
-                                let is_open = self.workspace.documents.contains_key(&uri);
-
-                                // Hydrate Memory
-                                let doc = self.workspace.get_or_create_empty(uri.as_str(), is_host);
-                                match doc.apply_remote_patch(&patch) {
-                                    Ok(_) => {
-                                        // Mark files as dirty
-                                        let content = doc.content.to_string();
-                                        files_to_write.push((uri.clone(), content));
-
-                                        if is_open {
-                                            self.dirty_files.insert(uri);
-                                        }
-                                    }
-                                    Err(error) => {
-                                        warn!(
-                                            %uri,
-                                            ?error,
-                                            "[Core] Failed to apply full-sync patch; skipping file"
-                                        );
-                                    }
-                                }
-                            }
-
-                            // Write to Disk
-                            if !files_to_write.is_empty() {
-                                fs.write_project_files(files_to_write)
-                                    .map_err(CoreError::FullSyncWrite)?;
-                                debug!("[Core] Full sync written to disk");
-                            }
-                        }
-                        NetworkToCoreMessage::SessionRegistered { name } => {
-                            info!(%name, "[Core] New session registered");
-                            self.editor_tx
-                                .send(EditorCommand::SessionCreated { name })
-                                .await
-                                .map_err(CoreError::EditorChannelClosed)?;
-                        }
-                        NetworkToCoreMessage::Shutdown => break,
+                        NetworkToCoreMessage::Shutdown { .. } => break,
+                        _ => self.handle(event, is_host, &fs).await?,
                     }
                 }
 
@@ -249,6 +149,130 @@ impl Core {
                     self.flush_dirty_files(is_host).await?;
                 }
             }
+        }
+
+        Ok(())
+    }
+
+    pub async fn handle(
+        &mut self,
+        event: NetworkToCoreMessage,
+        is_host: bool,
+        fs: &impl FsOps,
+    ) -> Result<(), CoreError> {
+        match event {
+            NetworkToCoreMessage::Ignoring => {
+                debug!("[Core] Ignoring event");
+            }
+            NetworkToCoreMessage::LocalChange { uri, changes } => {
+                debug!("[Core] Handling local change");
+                self.handle_local_change(uri, changes, is_host).await?;
+            }
+            NetworkToCoreMessage::RemotePatch { uri, patch } => {
+                debug!("[Core] Handling remote change");
+                self.handle_remote_patch(uri, &patch, is_host);
+            }
+            NetworkToCoreMessage::LoadFromDisk { uri, content } => {
+                debug!("[Core] Loading workspace from disk");
+                self.workspace
+                    .get_or_create(uri.as_str(), content.as_str(), is_host);
+            }
+            NetworkToCoreMessage::ClientDidOpen { uri, content } => {
+                debug!("[Core] Handling open file event");
+                let doc = self
+                    .workspace
+                    .get_or_create(uri.as_str(), content.as_str(), is_host);
+                doc.content_shadow = Rope::from_str(&content);
+                self.workspace.mark_open(uri.clone());
+            }
+            NetworkToCoreMessage::ClientDidClose { uri } => {
+                debug!("[Core] Handling close file event");
+                self.workspace.mark_closed(&uri);
+            }
+            NetworkToCoreMessage::LocalCursorChange { uri, position } => {
+                debug!("[Core] Handling local cursor change event");
+                self.network_tx
+                    .send(CoreToNetworkMessage::BroadcastCursor {
+                        uri,
+                        position: (position.line, position.character),
+                    })
+                    .await
+                    .map_err(CoreError::NetworkChannelClosed)?;
+            }
+            NetworkToCoreMessage::RemoteCursorChange {
+                agent_id,
+                uri,
+                position,
+            } => {
+                debug!("[Core] Handling remote cursor change event");
+                self.editor_tx
+                    .send(EditorCommand::RemoteCursor {
+                        agent_id,
+                        uri,
+                        position,
+                    })
+                    .await
+                    .map_err(CoreError::EditorChannelClosed)?;
+            }
+            NetworkToCoreMessage::PeerRequestedSync => {
+                debug!("[Core] Handling incoming full sync request");
+                let snapshot = self
+                    .workspace
+                    .get_snapshot()
+                    .into_iter()
+                    .filter(|(uri, _)| !uri.is_empty() && uri != "/")
+                    .collect();
+
+                self.network_tx
+                    .send(CoreToNetworkMessage::SendFullSyncResponse { files: snapshot })
+                    .await
+                    .map_err(CoreError::NetworkChannelClosed)?;
+            }
+            NetworkToCoreMessage::RemoteFullSync { files } => {
+                debug!("[Core] Handling incoming full sync");
+
+                let mut files_to_write = Vec::new();
+                for (uri, patch) in files {
+                    // Check if we are actually tracking this file (User has it open)
+                    let is_open = self.workspace.documents.contains_key(&uri);
+
+                    // Hydrate Memory
+                    let doc = self.workspace.get_or_create_empty(uri.as_str(), is_host);
+                    match doc.apply_remote_patch(&patch) {
+                        Ok(_) => {
+                            // Mark files as dirty
+                            let content = doc.content.to_string();
+                            files_to_write.push((uri.clone(), content));
+
+                            if is_open {
+                                self.dirty_files.insert(uri);
+                            }
+                        }
+                        Err(error) => {
+                            warn!(
+                                %uri,
+                                ?error,
+                                "[Core] Failed to apply full-sync patch; skipping file"
+                            );
+                        }
+                    }
+                }
+
+                // Write to Disk
+                if !files_to_write.is_empty() {
+                    fs.write_project_files(files_to_write)
+                        .map_err(CoreError::FullSyncWrite)?;
+                    debug!("[Core] Full sync written to disk");
+                }
+            }
+            NetworkToCoreMessage::InvitationGenerated { invitation } => {
+                info!(%invitation, "[Core] New invitation generated");
+                self.editor_tx
+                    .send(EditorCommand::InvitationGenerated { invitation })
+                    .await
+                    .map_err(CoreError::EditorChannelClosed)?;
+            }
+            _ => return Err(CoreError::Unknown),
         }
 
         Ok(())

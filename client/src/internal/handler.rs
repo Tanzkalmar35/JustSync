@@ -22,8 +22,8 @@ pub enum EditorCommand {
         uri: String,
         position: Position,
     },
-    SessionCreated {
-        name: String,
+    InvitationGenerated {
+        invitation: String,
     },
 }
 

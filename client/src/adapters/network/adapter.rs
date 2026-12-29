@@ -19,7 +19,10 @@ use crate::{
     },
     internal::{
         core::NetworkToCoreMessage,
-        network::{CoreToNetworkMessage, NetworkAdapter, NetworkAdapterError, SessionInvitation},
+        network::{
+            CoreToNetworkMessage, InvitationError, NetworkAdapter, NetworkAdapterError,
+            SessionInvitation,
+        },
     },
 };
 
@@ -33,6 +36,8 @@ pub struct IrohNetworkAdapter {
     core_tx: Arc<Mutex<mpsc::Sender<NetworkToCoreMessage>>>,
     net_rx: Arc<Mutex<mpsc::Receiver<CoreToNetworkMessage>>>,
     peer_store: Arc<DashMap<String, PeerSender>>,
+
+    active_invite: Option<String>,
 }
 
 #[async_trait::async_trait]
@@ -76,13 +81,14 @@ impl NetworkAdapter for IrohNetworkAdapter {
         Ok(adapter)
     }
 
-    fn generate_invite(&self) -> impl SessionInvitation {
+    fn generate_new_invitation(&mut self) -> Result<String, InvitationError> {
         let secret: [u8; 32] = rand::random();
 
         IrohSessionInvitation {
             host_endpoint: self.endpoint.addr(),
             secret,
         }
+        .encode()
     }
 
     async fn run(&mut self) -> Result<(), NetworkAdapterError> {
@@ -125,6 +131,7 @@ impl IrohNetworkAdapter {
         let shared_net_rx = Arc::new(Mutex::new(net_rx));
         let (inbox_sender, inbox) = mpsc::channel::<(String, IrohPeer)>(1024);
 
+        // Set up the router for handling incoming connections
         let protocol_handler = IrohConnectionAcceptor::new(
             endpoint.clone(),
             agent_id,
@@ -140,14 +147,26 @@ impl IrohNetworkAdapter {
 
         endpoint.online().await;
 
-        Ok(Self {
+        let mut adapter = Self {
             endpoint,
             router,
             adapter_inbox: inbox,
             core_tx: shared_core_tx,
             net_rx: shared_net_rx,
             peer_store,
-        })
+            active_invite: None,
+        };
+
+        // Generate a new session invitation and notify core so it can bubble that up to the user as
+        // a notification
+        let invitation = adapter.generate_new_invitation()?;
+        adapter
+            .core_tx
+            .lock()
+            .await
+            .send(NetworkToCoreMessage::InvitationGenerated { invitation });
+
+        Ok(adapter)
     }
 
     async fn init(
