@@ -1,45 +1,26 @@
 import * as vscode from "vscode";
 import {
+    CloseAction,
+    ErrorAction,
     LanguageClient,
     LanguageClientOptions,
     ServerOptions,
     TransportKind,
 } from "vscode-languageclient/node";
+import { RemoteCursorManager } from "./features/cursors";
+import { registerNotifications } from "./lsp/notifications";
+import { CursorNotification } from "./lsp/protocol";
 
 let client: LanguageClient | undefined;
 let statusBarItem: vscode.StatusBarItem;
-let cursorDecoration: vscode.TextEditorDecorationType;
-let selectionChangeListener: vscode.Disposable | undefined;
-
-// Map of agent_id -> { uri: string, range: vscode.Range }
-const remoteCursors = new Map<string, { uri: string, range: vscode.Range }>();
+let sessionDisposables: vscode.Disposable[] = [];
 
 const SERVER_PATH = "just_sync_client";
-
-interface RemoteCursorParams {
-    agent_id: string;
-    uri: string;
-    position: {
-        line: number;
-        character: number;
-    };
-}
 
 export function activate(context: vscode.ExtensionContext) {
     console.log(">> JustSync Extension Active");
 
-    // Create a decoration type for the remote cursor
-    cursorDecoration = vscode.window.createTextEditorDecorationType({
-        backgroundColor: "rgba(49, 116, 143, 0.5)", // Semi-transparent blue
-        border: "1px solid #31748f",
-        after: {
-            contentText: "┃",
-            color: "#31748f",
-            fontWeight: "bold",
-        },
-    });
-
-    // 1. Create Status Bar Button
+    // create status bar Button
     statusBarItem = vscode.window.createStatusBarItem(
         vscode.StatusBarAlignment.Left,
         100,
@@ -47,7 +28,7 @@ export function activate(context: vscode.ExtensionContext) {
     statusBarItem.command = "justsync.toggle";
     context.subscriptions.push(statusBarItem);
 
-    // 2. Register the Command
+    // register toggle command
     const commandId = "justsync.toggle";
     context.subscriptions.push(
         vscode.commands.registerCommand(commandId, async () => {
@@ -59,7 +40,6 @@ export function activate(context: vscode.ExtensionContext) {
         }),
     );
 
-    // 3. Initial UI State
     updateStatusBar(false);
     statusBarItem.show();
 }
@@ -72,7 +52,7 @@ export function deactivate(): Thenable<void> | undefined {
 
 async function showStartMenu() {
     const selection = await vscode.window.showQuickPick(
-        ["Host (Port 4444)", "Join (127.0.0.1:4444)"],
+        ["Host", "Join"],
         { placeHolder: "Start JustSync..." },
     );
 
@@ -84,42 +64,18 @@ async function showStartMenu() {
     if (selection.startsWith("Host")) {
         args = ["--mode", "host"];
         modeLabel = "Host";
-
-        const relay_addr = await vscode.window.showInputBox({ title: "Relay server addr" });
-        if (!relay_addr) return;
-
-        args.push("--remote-ip");
-        args.push(relay_addr);
-
-        const password = await vscode.window.showInputBox({ title: "Password to use" });
-        if (!password) return;
-
-        args.push("--key");
-        args.push(password);
     } else {
         args = ["--mode", "peer"];
         modeLabel = "Peer";
 
-        const relay_addr = await vscode.window.showInputBox({ title: "Relay server addr" });
-        if (!relay_addr) return;
+        const invite = await vscode.window.showInputBox({ title: "Session invitation" })
+        if (!invite) return;
 
-        args.push("--remote-ip");
-        args.push(relay_addr);
-
-        const session_name = await vscode.window.showInputBox({ title: "Session name" });
-        if (!session_name) return;
-
-        args.push("--session-name");
-        args.push(session_name);
-
-        const password = await vscode.window.showInputBox({ title: "Password to use" });
-        if (!password) return;
-
-        args.push("--key");
-        args.push(password);
+        args.push("--invitation");
+        args.push(invite);
     }
 
-    startClient(args, modeLabel);
+    await startClient(args, modeLabel);
 }
 
 async function startClient(args: string[], modeLabel: string) {
@@ -131,101 +87,109 @@ async function startClient(args: string[], modeLabel: string) {
     const clientOptions: LanguageClientOptions = {
         documentSelector: [{ scheme: "file", language: "*" }],
         errorHandler: {
-            error: () => ({ action: 2 }), // Shutdown
-            closed: () => ({ action: 2 }), // Do not restart
+            error: () => ({ action: ErrorAction.Shutdown }),
+            closed: () => ({ action: CloseAction.DoNotRestart }),
         },
     };
 
-    client = new LanguageClient(
+    const newClient = new LanguageClient(
         "justsync",
         "JustSync Client",
         serverOptions,
         clientOptions,
     );
+    client = newClient;
+
+    // set up notification handlers
+    const cursors = new RemoteCursorManager();
+    const notifications = registerNotifications(newClient, {
+        onRemoteCursor: (params) => cursors.update(params),
+        onInvitationGenerated: (params) => {
+            void showInvitation(params.invitation);
+        },
+    });
+    const disposables: vscode.Disposable[] = [cursors, notifications];
 
     try {
-        await client.start();
+        await newClient.start();
 
-        // Handle remote cursor notifications from the server
-        client.onNotification("$/justsync/remoteCursor", (params: RemoteCursorParams) => {
-            handleRemoteCursor(params);
-        });
-
-        // Track local cursor movements to send to peers
-        setupLocalCursorTracking();
+        // Start tracking local cursor
+        disposables.push(setupLocalCursorTracking(newClient));
+        sessionDisposables = disposables;
 
         updateStatusBar(true, modeLabel);
         vscode.window.showInformationMessage(`JustSync Started (${modeLabel})`);
     } catch (e) {
+        for (const disposable of disposables) {
+            disposable.dispose();
+        }
+        try {
+            await newClient.stop();
+        } catch {
+            // Ignore cleanup errors after a failed start.
+        }
+        client = undefined;
         vscode.window.showErrorMessage(`Failed to start JustSync: ${e}`);
         updateStatusBar(false);
     }
 }
 
-function setupLocalCursorTracking() {
-    if (selectionChangeListener) {
-        selectionChangeListener.dispose();
+async function showInvitation(invitation: string): Promise<void> {
+    const copyAction = "Copy Invitation";
+    const selection = await vscode.window.showInformationMessage(
+        `JustSync session invitation: ${invitation}`,
+        copyAction,
+    );
+    if (selection === copyAction) {
+        await vscode.env.clipboard.writeText(invitation);
     }
+}
 
-    selectionChangeListener = vscode.window.onDidChangeTextEditorSelection((e) => {
-        if (client && client.isRunning()) {
-            const position = e.selections[0].active;
-            const params = {
+function setupLocalCursorTracking(languageClient: LanguageClient): vscode.Disposable {
+    return vscode.window.onDidChangeTextEditorSelection((e) => {
+        if (!languageClient.isRunning()) {
+            return;
+        }
+
+        const selection = e.selections[0];
+        if (!selection) {
+            return;
+        }
+
+        const position = selection.active;
+        void languageClient
+            .sendNotification(CursorNotification, {
                 textDocument: { uri: e.textEditor.document.uri.toString() },
                 position: {
                     line: position.line,
-                    character: position.character
-                }
-            };
-            client.sendNotification("$/justsync/cursor", params);
-        }
+                    character: position.character,
+                },
+            })
+            .catch((error) => {
+                console.warn("JustSync: failed to send cursor notification", error);
+            });
     });
-}
-
-function handleRemoteCursor(params: RemoteCursorParams) {
-    const pos = new vscode.Position(params.position.line, params.position.character);
-    const range = new vscode.Range(pos, pos);
-    
-    // Store the new position
-    remoteCursors.set(params.agent_id, { uri: params.uri, range });
-
-    // Update decorations for all visible editors
-    updateAllRemoteCursors();
-}
-
-function updateAllRemoteCursors() {
-    for (const editor of vscode.window.visibleTextEditors) {
-        const uri = editor.document.uri.toString();
-        const ranges = Array.from(remoteCursors.values())
-            .filter(c => c.uri === uri)
-            .map(c => c.range);
-        
-        editor.setDecorations(cursorDecoration, ranges);
-    }
 }
 
 async function stopClient() {
-    if (selectionChangeListener) {
-        selectionChangeListener.dispose();
-        selectionChangeListener = undefined;
+    for (const disposable of sessionDisposables) {
+        disposable.dispose();
+    }
+    sessionDisposables = [];
+
+    const activeClient = client;
+    client = undefined;
+
+    if (!activeClient) {
+        updateStatusBar(false);
+        return;
     }
 
-    // Clear local state
-    remoteCursors.clear();
-
-    // Clear all remote cursor decorations
-    vscode.window.visibleTextEditors.forEach(editor => {
-        editor.setDecorations(cursorDecoration, []);
-    });
-
-    if (!client) return;
-
     try {
-        await client.stop();
-    } catch (e) {
+        await activeClient.stop();
+    } catch {
         // Ignore stop errors
     } finally {
-        client = undefined;
         updateStatusBar(false);
         vscode.window.showInformationMessage("JustSync Stopped");
     }
